@@ -275,7 +275,7 @@ pub fn run_bridge_self_test(state: &AppState) -> SelfTestReport {
             "method": "initialize",
             "params": {
                 "protocolVersion": crate::mcp::MCP_PROTOCOL_VERSION,
-                "clientInfo": { "name": "ce-mcp-selftest", "version": env!("CARGO_PKG_VERSION") },
+                "clientInfo": { "name": "ce-mcp-selftest", "version": crate::APP_VERSION },
                 "capabilities": {}
             }
         })
@@ -440,7 +440,7 @@ pub fn run_bridge_self_test(state: &AppState) -> SelfTestReport {
     let mut report_lines = Vec::new();
     report_lines.push(format!(
         "Rust-CheatEngine-MCP v{} — Bridge Self-Test",
-        env!("CARGO_PKG_VERSION")
+        crate::APP_VERSION
     ));
     report_lines.push(format!(
         "Result   : {} ({passed_count}/{total_count} passed)",

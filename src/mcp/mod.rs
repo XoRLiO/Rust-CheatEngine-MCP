@@ -83,7 +83,7 @@ impl ToolRegistry {
                     Ok(json!({
                         "success": true,
                         "server": "Rust-CheatEngine-MCP",
-                        "version": env!("CARGO_PKG_VERSION"),
+                        "version": crate::APP_VERSION,
                         "author": "XoRLiO",
                         "website": "https://xorlio.net",
                         "attached_pid": state.memory.attached_pid(),
@@ -117,7 +117,7 @@ impl ToolRegistry {
                         .clone();
                     Ok(json!({
                         "success": true,
-                        "version": env!("CARGO_PKG_VERSION"),
+                        "version": crate::APP_VERSION,
                         "port": active_port,
                         "configured_port": configured_port,
                         "port_fallback": port_fallback,
@@ -885,7 +885,7 @@ pub async fn handle_jsonrpc_message(
             },
             "serverInfo": {
                 "name": "Rust-CheatEngine-MCP",
-                "version": env!("CARGO_PKG_VERSION")
+                "version": crate::APP_VERSION
             }
         })),
         "ping" => Ok(json!({})),

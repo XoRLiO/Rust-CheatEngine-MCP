@@ -27,7 +27,7 @@ rem Project configuration
 set "ROOT_DIR=%~dp0"
 if "%ROOT_DIR:~-1%"=="\" set "ROOT_DIR=%ROOT_DIR:~0,-1%"
 set "TARGET=x86_64-pc-windows-msvc"
-set "DLL_NAME=rust_ce_mcp.dll"
+set "DLL_NAME=RCE_MCP_Bridge_x64.dll"
 set "OUT_DIR=%ROOT_DIR%\Release"
 set "OUT_DLL=%OUT_DIR%\%DLL_NAME%"
 
@@ -126,8 +126,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
-rem Gather artifact stats (size, SHA-256, elapsed seconds)
+rem Gather artifact stats (version, size, SHA-256, elapsed seconds)
 for %%F in ("%OUT_DLL%") do set "DLL_BYTES=%%~zF"
+for /f "delims=" %%V in ('powershell -NoProfile -Command "(Get-Item '%OUT_DLL%').VersionInfo.ProductVersion"') do set "DLL_VER=%%V"
 for /f "delims=" %%S in ('powershell -NoProfile -Command "[math]::Round(%DLL_BYTES% / 1MB, 2)"') do set "DLL_MB=%%S"
 for /f "delims=" %%H in ('powershell -NoProfile -Command "(Get-FileHash -Algorithm SHA256 '%OUT_DLL%').Hash"') do set "DLL_SHA256=%%H"
 for /f "delims=" %%E in ('powershell -NoProfile -Command "[math]::Round(((Get-Date).Ticks - %START_TICKS%) / 10000000, 2)"') do set "ELAPSED=%%E"
@@ -139,6 +140,7 @@ echo  %C_GREEN%%C_BOLD%=========================================================
 echo  %C_GREEN%%C_BOLD%   BUILD COMPLETE  ^|  READY FOR CHEAT ENGINE 7.5 / 7.6 (x64)%C_RESET%
 echo  %C_GREEN%%C_BOLD%========================================================================%C_RESET%
 echo   %C_DIM%Output  :%C_RESET% %C_WHITE%%OUT_DLL%%C_RESET%
+echo   %C_DIM%Version :%C_RESET% %C_CYAN%v%DLL_VER%%C_RESET%
 echo   %C_DIM%Size    :%C_RESET% %C_WHITE%%DLL_MB% MB (%DLL_BYTES% bytes)%C_RESET%
 echo   %C_DIM%SHA-256 :%C_RESET% %C_YELLOW%%DLL_SHA256%%C_RESET%
 echo   %C_DIM%Elapsed :%C_RESET% %C_WHITE%%ELAPSED% s%C_RESET%

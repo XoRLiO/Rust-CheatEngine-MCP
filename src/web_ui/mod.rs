@@ -312,7 +312,7 @@ async fn ui_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
         "kb_game_id": kb_game_id,
         "logs_dir": state.logs_dir.display().to_string(),
         "saved_log_files": saved_log_files,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::APP_VERSION,
         "author": "XoRLiO",
         "website": "https://xorlio.net",
         "config": cfg,

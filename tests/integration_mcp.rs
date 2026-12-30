@@ -1,11 +1,11 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use rust_ce_mcp::ce_sdk::memory_backend::MockMemoryBackend;
-use rust_ce_mcp::config::{Config, Profile};
-use rust_ce_mcp::lua_bridge::MockLuaExecutor;
-use rust_ce_mcp::mcp::http::build_router;
-use rust_ce_mcp::state::AppState;
+use RCE_MCP_Bridge_x64::ce_sdk::memory_backend::MockMemoryBackend;
+use RCE_MCP_Bridge_x64::config::{Config, Profile};
+use RCE_MCP_Bridge_x64::lua_bridge::MockLuaExecutor;
+use RCE_MCP_Bridge_x64::mcp::http::build_router;
+use RCE_MCP_Bridge_x64::state::AppState;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -29,7 +29,7 @@ fn test_app(profile: Profile, allow_shell: bool) -> (Arc<AppState>, axum::Router
         .join(format!("ce_mcp_int_{}", uuid::Uuid::new_v4()))
         .join("config.json");
     let state = AppState::new(cfg, path, mem, lua);
-    let registry = Arc::new(rust_ce_mcp::tools::build_all_tools());
+    let registry = Arc::new(RCE_MCP_Bridge_x64::tools::build_all_tools());
     let router = build_router(state.clone(), registry);
     (state, router)
 }
@@ -524,7 +524,7 @@ async fn test_run_command_executes_when_allow_shell_enabled() {
 async fn test_all_17_groups_registered_and_toolset_presets_filter_correctly() {
     use std::collections::BTreeSet;
 
-    let reg = rust_ce_mcp::tools::build_all_tools();
+    let reg = RCE_MCP_Bridge_x64::tools::build_all_tools();
     let expected_groups: BTreeSet<&str> = [
         "core",
         "memory",

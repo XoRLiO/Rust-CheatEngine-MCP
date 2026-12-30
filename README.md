@@ -1,4 +1,4 @@
-# Rust-CheatEngine-MCP (`rust_ce_mcp.dll`)
+# Rust-CheatEngine-MCP (`RCE_MCP_Bridge_x64.dll`)
 
 > Zero-dependency native Rust x64 plugin for **Cheat Engine 7.5 / 7.6** hosting an AI-First **MCP Server** (Streamable HTTP + Legacy SSE), embedded **Web Dashboard** (`/ui`), **Per-Game Persistent Knowledge Base**, **Mono / Unity / .NET** introspection, and a **100% external Unreal Engine 4.25–5.5+** reflection engine.
 
@@ -10,7 +10,7 @@
 
 ## Key Highlights
 
-- **Single Zero-Dependency `.dll`:** Drop `rust_ce_mcp.dll` into `Cheat Engine\plugins\` and enable it in **Edit → Settings → Plugins**. No Python, no virtualenvs, no Named Pipes, no external `.lua` files on disk.
+- **Single Zero-Dependency `.dll`:** Drop `RCE_MCP_Bridge_x64.dll` into `Cheat Engine\plugins\` and enable it in **Edit → Settings → Plugins**. No Python, no virtualenvs, no Named Pipes, no external `.lua` files on disk.
 - **Hybrid Dual-Path Architecture:**
   - **Native Rust Fast-Path:** Memory read/write (respecting CE's DBK/kernel hooks via `ExportedFunctions`), PE32/PE64 + `.pdata` + RTTI parser, `iced-x86` CFG disassembler & stable AOB generator, SSE2 + `rayon` parallel AOB/pointer scanners, non-invasive high-frequency memory diff watcher, Per-Game Knowledge Base, and native UE 4.25–5.5+ reflection all run in background threads without freezing CE's UI.
   - **Safe Main-Thread Lua 5.3 Bridge:** CE-internal features (`MemScan`, `AddressList`, `Structure`, `AutoAssemble`, `TCC`, `DBK/DBVM`, `monoscript`/`unityscript`, `DotNetDataCollector`) run on CE's main thread via a hidden `HWND_MESSAGE` + `PostMessageW` + `oneshot` timeout dispatcher with automatic `lua_gettop(L)` stack restoration.
@@ -26,9 +26,9 @@
 
 ## Installation
 
-1. Build or download `rust_ce_mcp.dll` (`Release\rust_ce_mcp.dll`).
-2. Copy `rust_ce_mcp.dll` into your 64-bit Cheat Engine `plugins\` directory.
-3. Launch 64-bit Cheat Engine (`cheatengine-x86_64.exe`), open **Edit → Settings → Plugins → Add new**, and select `rust_ce_mcp.dll`.
+1. Build or download `RCE_MCP_Bridge_x64.dll` (`Release\RCE_MCP_Bridge_x64.dll`).
+2. Copy `RCE_MCP_Bridge_x64.dll` into your 64-bit Cheat Engine `plugins\` directory.
+3. Launch 64-bit Cheat Engine (`cheatengine-x86_64.exe`), open **Edit → Settings → Plugins → Add new**, and select `RCE_MCP_Bridge_x64.dll`.
 4. Use the **Plugins** menu (decorated with live status indicator and custom icons):
    - **MCP: Online / Fallback / Stopped** — Live server status header matching the glowing dot indicator placed to the left of Cheat Engine's process label.
    - **Start / Stop MCP Server** — Toggle the embedded HTTP/SSE server.
@@ -105,4 +105,9 @@ Requires Rust (`x86_64-pc-windows-msvc` toolchain, Rust 2024 edition):
 build.bat --test
 ```
 
-This runs the complete unit + integration test suite and outputs the stripped, LTO-optimized DLL to `Release\rust_ce_mcp.dll`.
+This runs the complete unit + integration test suite and outputs the stripped, LTO-optimized DLL to `Release\RCE_MCP_Bridge_x64.dll` with embedded Windows PE version metadata (`VS_VERSION_INFO`).
+
+### Automatic Build Versioning
+- The build version is tracked in [`VERSION`](VERSION) starting at `1.0.0`.
+- Each release compilation (`cargo build --release` or `build.bat`) automatically increments the version by `+0.0.1` with base-100 rollover (`1.0.0 → 1.0.1 → … → 1.0.99 → 1.1.0 → … → 1.99.99 → 2.0.0`) and embeds it into both the Windows DLL properties (`FileVersion` / `ProductVersion`) and all runtime/MCP/UI endpoints.
+- Debug builds and `cargo test` do **not** increment `VERSION`. To run a release build without bumping, set `RCE_NO_BUMP=1`.

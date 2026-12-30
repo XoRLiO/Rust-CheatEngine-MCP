@@ -1,3 +1,5 @@
+#![allow(non_snake_case)]
+
 pub mod ce_sdk;
 pub mod config;
 pub mod error;
@@ -30,7 +32,15 @@ use std::time::Duration;
 use tokio::sync::{oneshot, watch};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
-static PLUGIN_NAME: &[u8] = b"Rust-CheatEngine-MCP v0.1.0 (XoRLiO - https://xorlio.net)\0";
+/// Build version sourced from `VERSION` (auto-incremented by `build.rs` on release builds).
+pub const APP_VERSION: &str = env!("APP_VERSION");
+
+static PLUGIN_NAME: &[u8] = concat!(
+    "Rust-CheatEngine-MCP v",
+    env!("APP_VERSION"),
+    " - Native MCP Bridge (XoRLiO - https://xorlio.net)\0"
+)
+.as_bytes();
 static MENU_START_STOP: &[u8] = b"MCP: Start / Stop\0";
 static MENU_OPEN_DASHBOARD: &[u8] = b"MCP: Open Dashboard\0";
 static MENU_COPY_URL: &[u8] = b"MCP: Copy MCP URL\0";
@@ -860,5 +870,21 @@ mod tests {
         assert!(should_auto_start_on_init(true, false, None));
         assert!(!should_auto_start_on_init(false, false, None));
         assert!(!should_auto_start_on_init(false, false, Some(4242)));
+    }
+
+    #[test]
+    fn test_app_version_embedded_in_plugin_name() {
+        let parts: Vec<u16> = APP_VERSION
+            .split('.')
+            .map(|p| p.parse::<u16>().expect("numeric semver part"))
+            .collect();
+        assert_eq!(parts.len(), 3, "APP_VERSION must be MAJOR.MINOR.PATCH");
+        assert!(parts[0] >= 1);
+        let name = std::ffi::CStr::from_bytes_with_nul(PLUGIN_NAME)
+            .expect("NUL-terminated PLUGIN_NAME")
+            .to_str()
+            .expect("ASCII/UTF-8 PLUGIN_NAME");
+        assert!(name.is_ascii(), "CE pluginname PChar should remain pure ASCII");
+        assert!(name.contains(&format!("v{APP_VERSION}")));
     }
 }

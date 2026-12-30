@@ -32,7 +32,7 @@ pub async fn handle_bridge_status(state: Arc<AppState>) -> ToolResult<Value> {
 
     Ok(json!({
         "success": true,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::APP_VERSION,
         "author": "XoRLiO",
         "website": "https://xorlio.net",
         "port": active_port,
@@ -200,7 +200,7 @@ pub fn register_core_tools(reg: &mut ToolRegistry) {
                 Ok(json!({
                     "success": true,
                     "server": "Rust-CheatEngine-MCP",
-                    "version": env!("CARGO_PKG_VERSION"),
+                    "version": crate::APP_VERSION,
                     "author": "XoRLiO",
                     "website": "https://xorlio.net",
                     "attached_pid": state.memory.attached_pid(),

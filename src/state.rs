@@ -549,7 +549,7 @@ impl AppState {
                     timestamp_ms: event.timestamp_ms,
                     time_utc,
                     server: "Rust-CheatEngine-MCP".to_string(),
-                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    version: crate::APP_VERSION.to_string(),
                     process: meta.clone(),
                 };
                 if let Ok(hdr_line) = serde_json::to_string(&hdr) {
@@ -689,7 +689,7 @@ impl AppState {
         serde_json::json!({
             "ok": running,
             "server": "Rust-CheatEngine-MCP",
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": crate::APP_VERSION,
             "running": running,
             "ce_pid": std::process::id(),
             "port": active_port,
