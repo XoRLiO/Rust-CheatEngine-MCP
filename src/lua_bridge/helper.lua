@@ -898,7 +898,15 @@ end
 
 handlers.auto_assemble_check = function(params)
     if not autoAssembleCheck then return { success = false, error_code = "INTERNAL_ERROR", error = "autoAssembleCheck unavailable" } end
-    local ok, err = autoAssembleCheck(tostring(params.script), params.enable ~= false)
+    local script = tostring(params.script or "")
+    if script:upper():find("ERROR:%s*COULD NOT FIND UNIQUE AOB") then
+        return {
+            success = false,
+            valid = false,
+            error = "Script contains unresolved CE AOB generator error marker (ERROR: Could not find unique AOB)",
+        }
+    end
+    local ok, err = autoAssembleCheck(script, params.enable ~= false)
     return { success = ok == true, valid = ok == true, error = (not ok) and tostring(err) or nil }
 end
 

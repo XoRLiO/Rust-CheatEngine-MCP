@@ -383,6 +383,117 @@ pub(crate) fn count_pattern_matches_in_chunks(
     seen.len()
 }
 
+/// Builds a real Cheat Engine Auto Assembler code/AOB injection script natively using `iced-x86`
+/// and full-module chunked unique AOB generation. Used as a reliable fallback when CE's own
+/// `generateAOBInjectionScript` emits `ERROR: Could not find unique AOB`.
+pub fn build_native_code_injection_script(
+    mem: &dyn MemoryBackend,
+    addr: u64,
+    aob: bool,
+    symbol_name: &str,
+    far_jmp: bool,
+    mods: &[ModuleEntry],
+) -> ToolResult<Value> {
+    let bitness = if mem.is_64bit() { 64 } else { 32 };
+    let bytes = mem.read_bytes(addr, 256)?;
+    let min_hook_len = if far_jmp && bitness == 64 { 14 } else { 5 };
+
+    let mut decoder = Decoder::with_ip(bitness, &bytes, addr, DecoderOptions::NONE);
+    let mut formatter = IntelFormatter::new();
+    let mut stolen_len = 0usize;
+    let mut stolen_lines: Vec<String> = Vec::new();
+    while decoder.can_decode() && stolen_len < min_hook_len {
+        let ins = decoder.decode();
+        if ins.is_invalid() {
+            break;
+        }
+        stolen_len += ins.len();
+        stolen_lines.push(format!("  {}", format_instr(&mut formatter, &ins)));
+    }
+    if stolen_len < min_hook_len || stolen_len > bytes.len() {
+        return Err(ToolError::new(
+            ErrorCode::InvalidParams,
+            format!("Unable to decode at least {min_hook_len} bytes of valid instructions at 0x{addr:X}"),
+        ));
+    }
+
+    let original_hex = format_hex_bytes(&bytes[..stolen_len]);
+    let nop_count = stolen_len.saturating_sub(min_hook_len);
+    let nop_line = if nop_count == 1 {
+        "\n  nop".to_string()
+    } else if nop_count > 1 {
+        format!("\n  nop {nop_count:X}")
+    } else {
+        String::new()
+    };
+    let original_code = stolen_lines.join("\n");
+    let sym = if symbol_name.trim().is_empty() {
+        "INJECT"
+    } else {
+        symbol_name.trim()
+    };
+
+    let containing_mod = find_containing_module(mods, addr);
+    if aob {
+        let mut best_aob = mask_instruction_bytes_for_aob(&bytes, addr, bitness, 3)?;
+        let mut unique = false;
+        let mut mod_name_out: Option<String> = None;
+
+        if let Some(m) = containing_mod {
+            mod_name_out = Some(m.name.clone());
+            let chunks = read_range_chunks(mem, m.base, m.size, 4 * 1024 * 1024, 256);
+            if !chunks.is_empty() {
+                for n in 3..=20 {
+                    let cand = mask_instruction_bytes_for_aob(&bytes, addr, bitness, n)?;
+                    let pat = parse_aob_pattern(&cand)?;
+                    let cnt = count_pattern_matches_in_chunks(&chunks, &pat, 2);
+                    best_aob = cand;
+                    if cnt == 1 {
+                        unique = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let scan_line = match &mod_name_out {
+            Some(mname) => format!("aobscanmodule({sym},{mname},{best_aob})"),
+            None => format!("aobscan({sym},{best_aob})"),
+        };
+        let script = format!(
+            "[ENABLE]\n{scan_line}\nalloc(newmem,$1000,{sym})\n\nlabel(code)\nlabel(return)\n\nnewmem:\n\ncode:\n{original_code}\n  jmp return\n\n{sym}:\n  jmp newmem{nop_line}\nreturn:\nregistersymbol({sym})\n\n[DISABLE]\n\n{sym}:\n  db {original_hex}\n\nunregistersymbol({sym})\ndealloc(newmem)\n"
+        );
+        return Ok(json!({
+            "success": true,
+            "address": format!("0x{addr:X}"),
+            "module": mod_name_out,
+            "aob": true,
+            "signature": best_aob,
+            "unique_in_module": unique,
+            "stolen_bytes": stolen_len,
+            "fallback": "native_rust_aob",
+            "script": script,
+        }));
+    }
+
+    let addr_expr = match containing_mod {
+        Some(m) => format!("\"{}\"+{:X}", m.name, addr - m.base),
+        None => format!("{addr:X}"),
+    };
+    let script = format!(
+        "[ENABLE]\nalloc(newmem,$1000,{addr_expr})\nlabel(returnhere)\nlabel(originalcode)\nlabel(exit)\n\nnewmem:\n\noriginalcode:\n{original_code}\n\nexit:\n  jmp returnhere\n\n{addr_expr}:\n  jmp newmem{nop_line}\nreturnhere:\n\n[DISABLE]\ndealloc(newmem)\n{addr_expr}:\n  db {original_hex}\n"
+    );
+    Ok(json!({
+        "success": true,
+        "address": format!("0x{addr:X}"),
+        "symbol_expression": addr_expr,
+        "aob": false,
+        "stolen_bytes": stolen_len,
+        "fallback": "native_rust_disasm",
+        "script": script,
+    }))
+}
+
 pub fn resolve_function_bounds(
     mem: &dyn MemoryBackend,
     addr: u64,
@@ -944,5 +1055,47 @@ mod tests {
         let pat = parse_aob_pattern("48 89 5C 24 18 57 48 83 EC 40 C3").unwrap();
         let count = count_pattern_matches_in_chunks(&chunks, &pat, 2);
         assert_eq!(count, 1, "unique pattern past 16 MiB must be found exactly once");
+    }
+
+    #[test]
+    fn test_build_native_code_injection_script_produces_real_aob_and_original_code() {
+        use crate::ce_sdk::memory_backend::MockMemoryBackend;
+
+        let base = 0x0007_FFE2_0000_0000u64;
+        let target_rva = 0x2000usize;
+        let mem = MockMemoryBackend::new(Some(99), true);
+        let mut backing = vec![0x90u8; 0x10000];
+        // 0F 29 7C 24 70 (movaps [rsp+70h], xmm7) + 48 8B 05 11 22 33 00 + C3
+        let sig = [
+            0x0F, 0x29, 0x7C, 0x24, 0x70, 0x48, 0x8B, 0x05, 0x11, 0x22, 0x33, 0x00, 0xC3,
+        ];
+        backing[target_rva..target_rva + sig.len()].copy_from_slice(&sig);
+        mem.seed(base, &backing);
+
+        let mods = vec![ModuleEntry {
+            name: "GameAssembly.dll".to_string(),
+            base,
+            base_hex: format!("0x{base:X}"),
+            size: backing.len(),
+            path: "GameAssembly.dll".to_string(),
+        }];
+
+        let res = build_native_code_injection_script(
+            &mem,
+            base + target_rva as u64,
+            true,
+            "INJECT_GA",
+            false,
+            &mods,
+        )
+        .expect("native fallback injection script");
+        assert_eq!(res["success"], true);
+        assert_eq!(res["fallback"], "native_rust_aob");
+        assert_eq!(res["unique_in_module"], true);
+        let script = res["script"].as_str().unwrap();
+        assert!(script.contains("aobscanmodule(INJECT_GA,GameAssembly.dll,0F 29 7C 24 70"));
+        assert!(script.contains("movaps"));
+        assert!(script.contains("db 0F 29 7C 24 70"));
+        assert!(!script.contains("ERROR:"));
     }
 }

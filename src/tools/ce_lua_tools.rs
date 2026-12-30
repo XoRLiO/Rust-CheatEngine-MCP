@@ -566,25 +566,83 @@ pub fn register_ce_lua_tools(reg: &mut ToolRegistry) {
         15_000,
     );
 
-    reg_lua(
-        reg,
-        "generate_code_injection_script",
-        "asm",
-        Tier::Readonly,
-        "Generate a real Auto Assembler code-injection or unique AOB-injection script at a target address using CE's script generator.",
-        json!({
+    reg.register(ToolDef {
+        name: "generate_code_injection_script",
+        group: "asm",
+        tier: Tier::Readonly,
+        description: "Generate a real Auto Assembler code-injection or unique AOB-injection script at a target address using CE's generator with automatic native Rust iced-x86/AOB fallback if CE reports an ERROR.",
+        input_schema: json!({
             "type": "object",
             "properties": {
                 "address": { "type": "string" },
-                "aob": { "type": "boolean", "description": "If true, uses CE generateAOBInjectionScript with real module & unique AOB signature" },
+                "aob": { "type": "boolean", "description": "If true, generates an AOB injection script with real module & unique AOB signature" },
                 "symbol_name": { "type": "string", "description": "Symbol name for AOB injection (default: INJECT)" },
                 "far_jmp": { "type": "boolean" },
                 "comment_radius": { "type": "integer", "minimum": 0, "maximum": 50 }
             },
             "required": ["address"]
         }),
-        10_000,
-    );
+        handler: Arc::new(|state, args| {
+            Box::pin(async move {
+                let lua_res = dispatch_lua_tool(
+                    state.clone(),
+                    "generate_code_injection_script",
+                    args.clone(),
+                    10_000,
+                )
+                .await;
+
+                let needs_fallback = match &lua_res {
+                    Ok(v) => {
+                        let s = v.get("script").and_then(Value::as_str).unwrap_or("");
+                        s.trim().is_empty() || s.to_ascii_uppercase().contains("ERROR:")
+                    }
+                    Err(_) => true,
+                };
+
+                if !needs_fallback {
+                    return lua_res;
+                }
+
+                // Fallback to native Rust iced-x86 + full-module chunked unique AOB generator
+                if let Ok(addr) = crate::mcp::parse_address_arg(&args, "address") {
+                    let aob = args.get("aob").and_then(Value::as_bool).unwrap_or(false);
+                    let sym = args
+                        .get("symbol_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("INJECT")
+                        .to_string();
+                    let far_jmp = args
+                        .get("far_jmp")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let mem = state.memory.clone();
+                    let pid = mem.attached_pid();
+                    let native = tokio::task::spawn_blocking(move || {
+                        let mods = pid
+                            .map(crate::tools::core::list_modules_win32)
+                            .unwrap_or_default();
+                        crate::tools::disasm::build_native_code_injection_script(
+                            mem.as_ref(),
+                            addr,
+                            aob,
+                            &sym,
+                            far_jmp,
+                            &mods,
+                        )
+                    })
+                    .await
+                    .map_err(|e| {
+                        ToolError::new(ErrorCode::InternalError, format!("Join error: {e}"))
+                    })?;
+                    if native.is_ok() {
+                        return native;
+                    }
+                }
+                lua_res
+            })
+        }),
+    });
 
     reg_lua(
         reg,

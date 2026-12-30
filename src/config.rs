@@ -11,6 +11,10 @@ pub enum Profile {
     Full,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -19,6 +23,8 @@ pub struct Config {
     pub profile: Profile,
     pub toolset: Vec<String>,
     pub allow_shell: bool,
+    #[serde(default = "default_true")]
+    pub auto_save_logs: bool,
     pub auth_token: Option<String>,
 }
 
@@ -30,6 +36,7 @@ impl Default for Config {
             profile: Profile::Full,
             toolset: vec!["all".to_string()],
             allow_shell: true,
+            auto_save_logs: true,
             auth_token: None,
         }
     }
@@ -102,6 +109,7 @@ mod tests {
             profile: Profile::Analysis,
             toolset: vec!["minimal".to_string(), "unreal".to_string()],
             allow_shell: false,
+            auto_save_logs: false,
             auth_token: Some("secret-token".to_string()),
         };
         custom.save(&path).expect("save config");

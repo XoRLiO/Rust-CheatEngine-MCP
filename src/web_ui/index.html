@@ -1249,9 +1249,19 @@
     <!-- Band 4: Live Request Log -->
     <section class="panel" data-reveal>
       <div class="panel-head">
-        <div style="display:flex;align-items:center;gap:12px">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
           <span class="panel-title">Live request log</span>
           <span class="stat-meta mono" id="logCount">0 calls</span>
+          <label class="toggle-field" for="chkAutoSaveLogs" id="autoSaveWrap" style="height:28px;padding:0 10px;gap:8px" title="Automatically append every AI tool call to permanent daily JSONL logs">
+            <span class="toggle-text" style="font-size:12px;gap:6px">
+              <span class="dot online" id="autoSaveDot"></span>
+              <span>Auto-save</span>
+            </span>
+            <span class="switch" style="width:30px;height:18px">
+              <input type="checkbox" id="chkAutoSaveLogs" checked onchange="toggleAutoSaveLogs(this.checked)">
+              <span class="switch-track"><span class="switch-thumb" style="width:10px;height:10px"></span></span>
+            </span>
+          </label>
         </div>
 
         <div class="log-controls">
@@ -1266,7 +1276,12 @@
             <button type="button" class="seg-btn" onclick="setLogFilter('err', this)">Errors</button>
           </div>
 
-          <button type="button" class="btn btn-ghost btn-sm" onclick="clearLogs()">
+          <button type="button" class="btn btn-sm" id="btnOpenLogsFolder" title="Open saved logs folder in Explorer" onclick="openLogsFolder()">
+            <i data-lucide="folder-open"></i>
+            <span>Open logs folder</span>
+          </button>
+
+          <button type="button" class="btn btn-ghost btn-sm" title="Clear display only (saved log files are never deleted)" onclick="clearLogs()">
             <i data-lucide="trash-2"></i>
             <span>Clear</span>
           </button>
@@ -1395,9 +1410,10 @@
     let toastTimer = null;
     let seqId = 0;
     let seenServerLogIds = new Set();
-    let activeEventSource = null;
+    let sseAbortController = null;
     let sseReconnectTimer = null;
     let sseConnected = false;
+    let apiConnected = false;
     let clearedBeforeServerId = 0;
 
     function esc(str) {
@@ -1457,9 +1473,21 @@
       toastTimer = setTimeout(() => pill.classList.remove('show'), 2200);
     }
 
-    function setSseState(mode, label) {
+    function setSseState(mode, label, titleText) {
       document.getElementById('sseDot').className = 'dot ' + mode;
       document.getElementById('sseText').textContent = label;
+      const ind = document.getElementById('sseIndicator');
+      if (ind && titleText) ind.title = titleText;
+    }
+
+    function updateConnectionBadge() {
+      if (sseConnected) {
+        setSseState('online', 'Live', 'Real-time SSE event stream connected');
+      } else if (apiConnected) {
+        setSseState('online', 'Live', 'Connected to MCP server (auto-sync active)');
+      } else {
+        setSseState('offline', 'Reconnecting', 'Server unreachable — attempting to reconnect');
+      }
     }
 
     function markDirty() {
@@ -1533,13 +1561,17 @@
 
     async function loadStatus(forceFormSync = false) {
       try {
-        const r = await fetch('/ui/api/status');
+        const r = await fetch('/ui/api/status', { credentials: 'same-origin' });
         if (!r.ok) {
+          apiConnected = false;
+          updateConnectionBadge();
           document.getElementById('serverDot').className = 'dot offline';
           document.getElementById('status').textContent = 'Unauthorized';
           return;
         }
         state = await r.json();
+        apiConnected = !!state.running;
+        updateConnectionBadge();
         document.getElementById('ver').textContent = 'v' + state.version;
 
         document.getElementById('serverDot').className = 'dot ' + (state.running ? 'online' : 'offline');
@@ -1563,6 +1595,17 @@
         document.getElementById('shellTag').style.display = state.config.allow_shell ? 'inline-flex' : 'none';
         document.getElementById('toolsetMeta').textContent = 'toolset: ' + ((state.config.toolset && state.config.toolset.join(', ')) || 'all');
 
+        const autoSave = state.config.auto_save_logs !== false;
+        const chkAuto = document.getElementById('chkAutoSaveLogs');
+        if (chkAuto) chkAuto.checked = autoSave;
+        const autoDot = document.getElementById('autoSaveDot');
+        if (autoDot) autoDot.className = 'dot ' + (autoSave ? 'online' : 'pending');
+        const openBtn = document.getElementById('btnOpenLogsFolder');
+        if (openBtn && state.logs_dir) {
+          const cnt = Number(state.saved_log_files || 0);
+          openBtn.title = `Open saved logs folder: ${state.logs_dir} (${cnt} file${cnt === 1 ? '' : 's'})`;
+        }
+
         const mcpEl = document.getElementById('mcpUrl');
         mcpEl.textContent = state.mcp_url;
         mcpEl.title = state.mcp_url;
@@ -1573,8 +1616,52 @@
           syncForm(state.config);
         }
       } catch {
+        apiConnected = false;
+        updateConnectionBadge();
         document.getElementById('serverDot').className = 'dot offline';
         document.getElementById('status').textContent = 'Offline';
+      }
+    }
+
+    async function toggleAutoSaveLogs(enabled) {
+      try {
+        const r = await fetch('/ui/api/config', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ auto_save_logs: !!enabled })
+        });
+        if (r.ok) {
+          const autoDot = document.getElementById('autoSaveDot');
+          if (autoDot) autoDot.className = 'dot ' + (enabled ? 'online' : 'pending');
+          showToast(enabled ? 'Auto-save logs enabled' : 'Auto-save logs paused');
+          loadStatus(false);
+        } else {
+          showToast('Failed to update auto-save setting', true);
+        }
+      } catch {
+        showToast('Failed to update auto-save setting', true);
+      }
+    }
+
+    async function openLogsFolder() {
+      try {
+        const r = await fetch('/ui/api/logs/open-folder', {
+          method: 'POST',
+          credentials: 'same-origin'
+        });
+        if (r.ok) {
+          const data = await r.json();
+          showToast('Opened logs folder');
+          if (data.logs_dir) {
+            const btn = document.getElementById('btnOpenLogsFolder');
+            if (btn) btn.title = 'Open saved logs folder: ' + data.logs_dir;
+          }
+        } else {
+          showToast('Could not open logs folder', true);
+        }
+      } catch {
+        showToast('Could not open logs folder', true);
       }
     }
 
@@ -1662,60 +1749,93 @@
       } catch {}
     }
 
-    function connectEventStream() {
+    function handleStreamPayload(rawData) {
+      if (!rawData) return;
+      try {
+        const d = JSON.parse(rawData);
+        if (d.type === 'connected') {
+          sseConnected = true;
+          apiConnected = true;
+          updateConnectionBadge();
+          syncLogs(false);
+        } else if (d.type === 'tool_call') {
+          appendLog(d, true);
+        } else if (d.type === 'config_updated' || d.type === 'pid_changed') {
+          loadStatus(true);
+          refreshWorkspaceData();
+        }
+      } catch {}
+    }
+
+    async function connectEventStream() {
       if (sseReconnectTimer) {
         clearTimeout(sseReconnectTimer);
         sseReconnectTimer = null;
       }
-      if (activeEventSource) {
-        try { activeEventSource.close(); } catch {}
-        activeEventSource = null;
+      if (sseAbortController) {
+        try { sseAbortController.abort(); } catch {}
+        sseAbortController = null;
       }
+      const ctrl = new AbortController();
+      sseAbortController = ctrl;
       const pageToken = new URLSearchParams(window.location.search).get('token');
       const sseUrl = pageToken
         ? ('/ui/events?token=' + encodeURIComponent(pageToken))
         : '/ui/events';
-      setSseState('pending', 'Connecting');
-      const es = new EventSource(sseUrl, { withCredentials: true });
-      activeEventSource = es;
 
-      const markLive = () => {
-        const wasOffline = !sseConnected;
+      try {
+        const resp = await fetch(sseUrl, {
+          credentials: 'same-origin',
+          headers: { 'Accept': 'text/event-stream' },
+          cache: 'no-store',
+          signal: ctrl.signal
+        });
+        if (!resp.ok || !resp.body) {
+          throw new Error('SSE HTTP ' + resp.status);
+        }
         sseConnected = true;
-        setSseState('online', 'Live');
-        if (wasOffline) {
-          syncLogs(false);
-          loadStatus(false);
-        }
-      };
+        apiConnected = true;
+        updateConnectionBadge();
 
-      es.onopen = markLive;
-      es.addEventListener('connected', markLive);
-      es.onerror = () => {
-        sseConnected = false;
-        setSseState('offline', 'Reconnecting');
-        if (es.readyState === EventSource.CLOSED) {
-          try { es.close(); } catch {}
-          if (activeEventSource === es) activeEventSource = null;
-          sseReconnectTimer = setTimeout(connectEventStream, 2000);
-        }
-      };
-      es.onmessage = (m) => {
-        if (!sseConnected) {
-          sseConnected = true;
-          setSseState('online', 'Live');
-        }
-        try {
-          const d = JSON.parse(m.data);
-          if (d.type === 'tool_call') {
-            appendLog(d, true);
-          } else if (d.type === 'config_updated' || d.type === 'pid_changed') {
-            loadStatus(true);
-            refreshWorkspaceData();
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split(/\r?\n\r?\n/);
+          buffer = frames.pop() || '';
+          for (const frame of frames) {
+            const dataLines = [];
+            for (const line of frame.split(/\r?\n/)) {
+              if (line.startsWith('data:')) {
+                dataLines.push(line.slice(5).trimStart());
+              }
+            }
+            if (dataLines.length > 0) {
+              handleStreamPayload(dataLines.join('\n'));
+            }
           }
-        } catch {}
-      };
+        }
+      } catch (err) {
+        if (ctrl.signal.aborted) return;
+      }
+
+      sseConnected = false;
+      updateConnectionBadge();
+      if (sseAbortController === ctrl) {
+        sseAbortController = null;
+        sseReconnectTimer = setTimeout(connectEventStream, 3000);
+      }
     }
+
+    window.addEventListener('beforeunload', () => {
+      if (sseAbortController) {
+        try { sseAbortController.abort(); } catch {}
+      }
+    });
 
     function setLogFilter(filter, btn) {
       logFilter = filter;
@@ -1736,6 +1856,7 @@
       closeInspector();
       renderChart();
       renderLogs();
+      showToast('Display cleared — saved logs preserved');
     }
 
     function closeInspector() {
@@ -1924,7 +2045,7 @@
         loadStatus(false);
         refreshWorkspaceData();
         syncLogs(true);
-      }, 3000);
+      }, 2000);
     }
 
     function selectWsTab(name, btn) {

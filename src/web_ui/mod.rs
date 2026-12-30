@@ -48,6 +48,7 @@ struct ConfigPatch {
     profile: Option<Profile>,
     toolset: Option<Vec<String>>,
     allow_shell: Option<bool>,
+    auto_save_logs: Option<bool>,
     auth_token: Option<Option<String>>,
 }
 
@@ -270,6 +271,7 @@ async fn ui_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
     let mono_attached = state
         .mono_attached
         .load(std::sync::atomic::Ordering::Acquire);
+    let saved_log_files = state.list_saved_log_files().len();
     Json(json!({
         "running": *state.server_running.read().unwrap_or_else(|e| e.into_inner()),
         "port": active_port,
@@ -282,6 +284,8 @@ async fn ui_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
         "jobs_count": jobs_count,
         "patches_count": patches_count,
         "kb_game_id": kb_game_id,
+        "logs_dir": state.logs_dir.display().to_string(),
+        "saved_log_files": saved_log_files,
         "version": env!("CARGO_PKG_VERSION"),
         "author": "XoRLiO",
         "website": "https://xorlio.net",
@@ -326,6 +330,9 @@ async fn ui_update_config(
         if let Some(sh) = patch.allow_shell {
             cfg.allow_shell = sh;
         }
+        if let Some(asl) = patch.auto_save_logs {
+            cfg.auto_save_logs = asl;
+        }
         if let Some(tok) = patch.auth_token {
             cfg.auth_token = tok.filter(|s| !s.is_empty());
         }
@@ -338,6 +345,7 @@ async fn ui_update_config(
         profile: format!("{:?}", updated.profile).to_lowercase(),
         toolset: updated.toolset.clone(),
         allow_shell: updated.allow_shell,
+        auto_save_logs: updated.auto_save_logs,
     });
     state.notify_tools_list_changed();
     Json(updated).into_response()
@@ -355,6 +363,72 @@ async fn ui_logs(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
         .cloned()
         .collect();
     Json(logs).into_response()
+}
+
+async fn ui_logs_files(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_host_and_origin(&headers) || !has_valid_session_cookie(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let auto_save = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .auto_save_logs;
+    let files = state.list_saved_log_files();
+    Json(json!({
+        "logs_dir": state.logs_dir.display().to_string(),
+        "auto_save_logs": auto_save,
+        "files": files,
+    }))
+    .into_response()
+}
+
+fn open_folder_in_explorer(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let op: Vec<u16> = "explore\0".encode_utf16().collect();
+    let target: Vec<u16> = format!("{}\0", dir.display()).encode_utf16().collect();
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if rc <= 32 {
+        return Err(std::io::Error::other(format!(
+            "ShellExecuteW failed with code {rc}"
+        )));
+    }
+    Ok(())
+}
+
+async fn ui_logs_open_folder(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_state_changing_headers(&headers) || !has_valid_session_cookie(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let dir = state.logs_dir.clone();
+    match open_folder_in_explorer(&dir) {
+        Ok(()) => Json(json!({
+            "success": true,
+            "logs_dir": dir.display().to_string(),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "success": false,
+                "error": format!("Failed to open logs folder: {e}"),
+                "logs_dir": dir.display().to_string(),
+            })),
+        )
+            .into_response(),
+    }
 }
 
 async fn ui_events(
@@ -523,6 +597,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/ui/api/status", get(ui_status))
         .route("/ui/api/config", get(ui_get_config).post(ui_update_config))
         .route("/ui/api/logs", get(ui_logs))
+        .route("/ui/api/logs/files", get(ui_logs_files))
+        .route("/ui/api/logs/open-folder", post(ui_logs_open_folder))
         .route("/ui/api/kb", get(ui_kb_get).post(ui_kb_post))
         .route("/ui/api/jobs", get(ui_jobs_get))
         .route("/ui/api/jobs/cancel", post(ui_jobs_cancel))

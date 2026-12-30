@@ -17,6 +17,7 @@ fn test_app(profile: Profile, allow_shell: bool) -> (Arc<AppState>, axum::Router
         profile,
         toolset: vec!["all".to_string()],
         allow_shell,
+        auto_save_logs: true,
         auth_token: None,
     };
     let mem = Arc::new(MockMemoryBackend::new(Some(1234), true));
@@ -700,4 +701,113 @@ async fn test_inject_dll_missing_file_returns_not_found() {
     let inner: Value =
         serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(inner["error_code"], "NOT_FOUND");
+}
+
+#[tokio::test]
+async fn test_auto_save_audit_logs_persist_every_tool_call_and_list_files() {
+    let (state, router) = test_app(Profile::Full, false);
+
+    // Call two MCP tools — both must be automatically persisted to daily JSONL log file
+    for id in [401, 402] {
+        let (status, _, _) = send_json(
+            router.clone(),
+            "/mcp",
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {
+                    "name": "read_memory",
+                    "arguments": { "address": "0x1000", "size": 4 }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let files = state.list_saved_log_files();
+    assert_eq!(files.len(), 1, "daily mcp_calls_YYYY-MM-DD.jsonl must be created");
+    assert!(files[0].name.starts_with("mcp_calls_"));
+    assert!(files[0].name.ends_with(".jsonl"));
+
+    let raw = std::fs::read_to_string(state.logs_dir.join(&files[0].name)).unwrap();
+    let lines: Vec<Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid JSONL line"))
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["tool"], "read_memory");
+    assert_eq!(lines[0]["arguments"]["address"], "0x1000");
+    assert_eq!(lines[0]["ok"], true);
+    assert_eq!(lines[1]["id"], 2);
+
+    // Authenticate dashboard cookie and verify /ui/api/logs/files returns the saved file
+    let req_ui = Request::builder()
+        .method("GET")
+        .uri(format!("/ui?token={}", state.session_token))
+        .header(header::HOST, "127.0.0.1:8765")
+        .body(Body::empty())
+        .unwrap();
+    let resp_ui = router.clone().oneshot(req_ui).await.unwrap();
+    let cookie = resp_ui
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let req_files = Request::builder()
+        .method("GET")
+        .uri("/ui/api/logs/files")
+        .header(header::HOST, "127.0.0.1:8765")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let resp_files = router.oneshot(req_files).await.unwrap();
+    assert_eq!(resp_files.status(), StatusCode::OK);
+    let body = resp_files.into_body().collect().await.unwrap().to_bytes();
+    let val: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(val["auto_save_logs"], true);
+    assert_eq!(val["files"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn test_generate_code_injection_falls_back_to_native_aob_on_ce_error_marker() {
+    let (state, router) = test_app(Profile::Full, false);
+    // Seed valid x64 instructions at 0x1000
+    // movaps [rsp+70h], xmm7; nop; ret
+    let sig = [0x0F, 0x29, 0x7C, 0x24, 0x70, 0x90, 0xC3];
+    // Directly verify generate_code_injection_script falls back when MockLuaExecutor doesn't handle it
+    // (or returns ERROR:) by writing those bytes at 0x1000
+    state.memory.write_bytes(0x1000, &sig).unwrap();
+
+    let (status, resp, _) = send_json(
+        router,
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 501,
+            "method": "tools/call",
+            "params": {
+                "name": "generate_code_injection_script",
+                "arguments": { "address": "0x1000", "aob": true, "symbol_name": "INJECT_TEST" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resp["result"]["isError"], false);
+    let inner: Value =
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["success"], true);
+    assert_eq!(inner["fallback"], "native_rust_aob");
+    let script = inner["script"].as_str().unwrap();
+    assert!(script.contains("aobscan(INJECT_TEST,0F 29 7C 24 70"));
+    assert!(script.contains("db 0F 29 7C 24 70"));
+    assert!(!script.contains("ERROR:"));
 }

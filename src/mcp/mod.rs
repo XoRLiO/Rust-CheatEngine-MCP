@@ -582,40 +582,50 @@ async fn execute_single_tool(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let start = Instant::now();
+    let logged_args = Some(args.clone());
     if let Err(err) = PolicyEngine::check(name, tool.tier, &cfg) {
-        state.record_tool_log(RequestLogEvent {
-            id: 0,
-            timestamp_ms: now_ms(),
-            tool: name.to_string(),
-            duration_ms: start.elapsed().as_millis() as u64,
-            ok: false,
-            error_code: Some(format!("{:?}", err.error_code)),
-            message: Some(err.message.clone()),
-        });
+        state.record_tool_log_with_args(
+            RequestLogEvent {
+                id: 0,
+                timestamp_ms: now_ms(),
+                tool: name.to_string(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                ok: false,
+                error_code: Some(format!("{:?}", err.error_code)),
+                message: Some(err.message.clone()),
+            },
+            logged_args,
+        );
         return Err(err);
     }
 
     let res = (tool.handler)(state.clone(), args).await;
     let duration_ms = start.elapsed().as_millis() as u64;
     match &res {
-        Ok(_) => state.record_tool_log(RequestLogEvent {
-            id: 0,
-            timestamp_ms: now_ms(),
-            tool: name.to_string(),
-            duration_ms,
-            ok: true,
-            error_code: None,
-            message: None,
-        }),
-        Err(err) => state.record_tool_log(RequestLogEvent {
-            id: 0,
-            timestamp_ms: now_ms(),
-            tool: name.to_string(),
-            duration_ms,
-            ok: false,
-            error_code: Some(format!("{:?}", err.error_code)),
-            message: Some(err.message.clone()),
-        }),
+        Ok(_) => state.record_tool_log_with_args(
+            RequestLogEvent {
+                id: 0,
+                timestamp_ms: now_ms(),
+                tool: name.to_string(),
+                duration_ms,
+                ok: true,
+                error_code: None,
+                message: None,
+            },
+            logged_args,
+        ),
+        Err(err) => state.record_tool_log_with_args(
+            RequestLogEvent {
+                id: 0,
+                timestamp_ms: now_ms(),
+                tool: name.to_string(),
+                duration_ms,
+                ok: false,
+                error_code: Some(format!("{:?}", err.error_code)),
+                message: Some(err.message.clone()),
+            },
+            logged_args,
+        ),
     }
     res
 }
