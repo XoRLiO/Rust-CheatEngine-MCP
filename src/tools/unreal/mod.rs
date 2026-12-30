@@ -230,7 +230,9 @@ impl UeContext {
         let decoded = if is_wide {
             let raw = mem.read_bytes(entry_addr + 2, len * 2)?;
             let u16s: Vec<u16> = raw
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             String::from_utf16_lossy(&u16s)
@@ -377,10 +379,11 @@ impl UeContext {
                 {
                     continue;
                 }
-                if total >= offset && matches.len() < limit {
-                    if let Ok(info) = self.get_object_info(mem, obj_addr) {
-                        matches.push(info);
-                    }
+                if total >= offset
+                    && matches.len() < limit
+                    && let Ok(info) = self.get_object_info(mem, obj_addr)
+                {
+                    matches.push(info);
                 }
                 total += 1;
             }
@@ -583,7 +586,9 @@ impl UeContext {
                 } else {
                     let raw = mem.read_bytes(data_ptr, count * 2)?;
                     let mut u16s: Vec<u16> = raw
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|c| u16::from_le_bytes([c[0], c[1]]))
                         .collect();
                     if u16s.last() == Some(&0) {
@@ -954,6 +959,7 @@ fn resolve_rip_target(mem: &dyn MemoryBackend, hit_addr: u64, instr_offset: u64)
 
 /// Attempts dynamic UE 4.25–5.5+ root pointer discovery (FNamePool, GUObjectArray, GWorld)
 /// using standard UnrealEngineTools-style signatures, with manual overrides taking precedence.
+#[allow(clippy::too_many_arguments)]
 pub fn detect_unreal_context(
     mem: &dyn MemoryBackend,
     mod_base: u64,

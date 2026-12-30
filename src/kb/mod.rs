@@ -487,42 +487,42 @@ impl GameKbStore {
             }
 
             // 2. Fallback to module base + RVA (+ optional pointer chain)
-            if let (Some((base, _)), Some(rva)) = (mod_range, sym.rva) {
-                if let Some(raw_addr) = base.checked_add(rva) {
-                    if sym.pointer_chain.is_empty() {
-                        results.push(ResolvedSymbolResult {
+            if let (Some((base, _)), Some(rva)) = (mod_range, sym.rva)
+                && let Some(raw_addr) = base.checked_add(rva)
+            {
+                if sym.pointer_chain.is_empty() {
+                    results.push(ResolvedSymbolResult {
+                        name: sym.name.clone(),
+                        resolved: true,
+                        broken: false,
+                        address: Some(raw_addr),
+                        address_hex: Some(format!("0x{raw_addr:X}")),
+                        method: "rva".to_string(),
+                        reason: None,
+                    });
+                } else {
+                    match follow_pointer_chain(mem, raw_addr, &sym.pointer_chain) {
+                        Ok(fa) => results.push(ResolvedSymbolResult {
                             name: sym.name.clone(),
                             resolved: true,
                             broken: false,
-                            address: Some(raw_addr),
-                            address_hex: Some(format!("0x{raw_addr:X}")),
-                            method: "rva".to_string(),
+                            address: Some(fa),
+                            address_hex: Some(format!("0x{fa:X}")),
+                            method: "rva+chain".to_string(),
                             reason: None,
-                        });
-                    } else {
-                        match follow_pointer_chain(mem, raw_addr, &sym.pointer_chain) {
-                            Ok(fa) => results.push(ResolvedSymbolResult {
-                                name: sym.name.clone(),
-                                resolved: true,
-                                broken: false,
-                                address: Some(fa),
-                                address_hex: Some(format!("0x{fa:X}")),
-                                method: "rva+chain".to_string(),
-                                reason: None,
-                            }),
-                            Err(e) => results.push(ResolvedSymbolResult {
-                                name: sym.name.clone(),
-                                resolved: false,
-                                broken: true,
-                                address: None,
-                                address_hex: None,
-                                method: "rva+chain".to_string(),
-                                reason: Some(e.message),
-                            }),
-                        }
+                        }),
+                        Err(e) => results.push(ResolvedSymbolResult {
+                            name: sym.name.clone(),
+                            resolved: false,
+                            broken: true,
+                            address: None,
+                            address_hex: None,
+                            method: "rva+chain".to_string(),
+                            reason: Some(e.message),
+                        }),
                     }
-                    continue;
                 }
+                continue;
             }
 
             results.push(ResolvedSymbolResult {
@@ -778,7 +778,7 @@ pub fn read_typed_field(
             let chars = size_hint.unwrap_or(64).clamp(1, 2048);
             let b = mem.read_bytes(addr, chars * 2)?;
             let mut u16s = Vec::with_capacity(chars);
-            for chunk in b.chunks_exact(2) {
+            for chunk in b.as_chunks::<2>().0 {
                 let code = u16::from_le_bytes([chunk[0], chunk[1]]);
                 if code == 0 {
                     break;
@@ -1096,7 +1096,7 @@ mod tests {
             .expect("save broken sym");
 
         let mem = MockMemoryBackend::new(Some(42), true);
-        let mod_base = 0x14000_0000u64;
+        let mod_base = 0x0001_4000_0000_u64;
         mem.add_region(MemoryRegion {
             base: mod_base,
             size: 0x1000,

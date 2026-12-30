@@ -163,7 +163,7 @@ pub fn parse_pdata_functions(
     let capped = (size as usize).min(MAX_SINGLE_READ_BYTES);
     let buf = mem.read_bytes(pe.base + rva as u64, capped)?;
     let mut out = Vec::with_capacity(buf.len() / 12);
-    for chunk in buf.chunks_exact(12) {
+    for chunk in buf.as_chunks::<12>().0 {
         let begin_rva = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
         let end_rva = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
         let unwind_rva = u32::from_le_bytes(chunk[8..12].try_into().unwrap());
@@ -259,7 +259,7 @@ pub fn parse_pe_imports(mem: &dyn MemoryBackend, pe: &ParsedPe) -> ToolResult<Ve
     let entry_size = if pe.is_pe64 { 8usize } else { 4usize };
     let mut out = Vec::new();
 
-    for chunk in buf.chunks_exact(20) {
+    for chunk in buf.as_chunks::<20>().0 {
         let orig_first_thunk = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
         let name_rva = u32::from_le_bytes(chunk[12..16].try_into().unwrap());
         let first_thunk = u32::from_le_bytes(chunk[16..20].try_into().unwrap());
@@ -878,7 +878,7 @@ mod tests {
     #[test]
     fn test_pe_parser_reads_synthetic_pe64_headers_and_pdata() {
         let mem = MockMemoryBackend::new(Some(42), true);
-        let base = 0x14000_0000u64;
+        let base = 0x0001_4000_0000_u64;
         mem.seed(base, &build_synthetic_pe64());
 
         let pe = parse_pe_from_memory(&mem, base).expect("parse_pe_from_memory");

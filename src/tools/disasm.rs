@@ -875,7 +875,7 @@ mod tests {
             0xE8, 0x90, 0x78, 0x00, 0x00, // call +0x7890
             0xC3, // ret
         ];
-        let pattern = mask_instruction_bytes_for_aob(&code, 0x14000_1000, 64, 3)
+        let pattern = mask_instruction_bytes_for_aob(&code, 0x0001_4000_1000, 64, 3)
             .expect("mask_instruction_bytes_for_aob");
         assert_eq!(pattern, "48 8B 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? C3");
     }

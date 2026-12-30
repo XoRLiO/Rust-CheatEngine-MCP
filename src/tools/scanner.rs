@@ -654,7 +654,7 @@ pub fn register_scanner_tools(reg: &mut ToolRegistry) {
                                 } else {
                                     u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as u64
                                 };
-                                if v >= 0x10000 && v < 0x0000_7FFF_FFFF_FFFF {
+                                if (0x10000..0x0000_7FFF_FFFF_FFFF).contains(&v) {
                                     local.push((r.base + off as u64, v));
                                 }
                             }

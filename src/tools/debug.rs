@@ -590,7 +590,7 @@ mod tests {
         mgr.set_breakpoint(
             lua.clone(),
             BreakpointSpec {
-                address: 0x14000_1234,
+                address: 0x0001_4000_1234,
                 size: 1,
                 trigger: "execute".into(),
                 mode: BreakpointMode::Break,
@@ -676,7 +676,7 @@ mod tests {
         mgr.set_breakpoint(
             lua.clone(),
             BreakpointSpec {
-                address: 0x14000_5000,
+                address: 0x0001_4000_5000,
                 size: 1,
                 trigger: "execute".into(),
                 mode: BreakpointMode::Break,

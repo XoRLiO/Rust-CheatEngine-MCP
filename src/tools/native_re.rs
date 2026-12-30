@@ -53,7 +53,7 @@ fn try_extract_utf16_string(slice: &[u8]) -> Option<String> {
     }
     let mut u16s = Vec::new();
     let mut saw_nul = false;
-    for chunk in slice.chunks_exact(2).take(64) {
+    for chunk in slice.as_chunks::<2>().0.iter().take(64) {
         let c = u16::from_le_bytes([chunk[0], chunk[1]]);
         if c == 0 {
             saw_nul = true;
@@ -140,7 +140,7 @@ pub fn probe_struct_memory(
         }
 
         // 2. Pointer / VTable / TArray check on pointer-aligned slots
-        if off % ptr_sz == 0 && off + ptr_sz <= buf.len() {
+        if off.is_multiple_of(ptr_sz) && off + ptr_sz <= buf.len() {
             let ptr_val = if is_64 {
                 u64::from_le_bytes(buf[off..off + 8].try_into().unwrap())
             } else {
@@ -198,8 +198,7 @@ pub fn probe_struct_memory(
             let f = f32::from_bits(raw_u32);
             let abs_f = f.abs();
             let looks_like_game_float = f.is_finite()
-                && abs_f >= 1e-4
-                && abs_f <= 1e7
+                && (1e-4..=1e7).contains(&abs_f)
                 && (raw_u32 & 0x7F80_0000) != 0;
             if looks_like_game_float {
                 findings.push(json!({
@@ -644,7 +643,7 @@ mod tests {
     #[tokio::test]
     async fn test_watch_memory_diff_reports_mutated_offsets_without_debugger() {
         let mem = Arc::new(MockMemoryBackend::new(Some(100), true));
-        mem.seed(0x8000, &vec![0u8; 32]);
+        mem.seed(0x8000, &[0u8; 32]);
 
         let mem_bg = mem.clone();
         tokio::spawn(async move {

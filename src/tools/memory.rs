@@ -164,7 +164,7 @@ pub fn read_string_value(
         "utf16" | "utf16le" | "wide" => {
             let b = mem.read_bytes(addr, clamped * 2)?;
             let mut u16s = Vec::with_capacity(clamped);
-            for chunk in b.chunks_exact(2) {
+            for chunk in b.as_chunks::<2>().0 {
                 let code = u16::from_le_bytes([chunk[0], chunk[1]]);
                 if code == 0 {
                     break;
@@ -1016,10 +1016,10 @@ mod tests {
         write_typed_value(&mem, 0x1020, "f32", &json!(42.5)).unwrap();
         assert_eq!(read_typed_value(&mem, 0x1020, "f32").unwrap(), json!(42.5));
 
-        write_typed_value(&mem, 0x1030, "f64", &json!(3.1415926535)).unwrap();
+        write_typed_value(&mem, 0x1030, "f64", &json!(12.3456789)).unwrap();
         assert_eq!(
             read_typed_value(&mem, 0x1030, "f64").unwrap(),
-            json!(3.1415926535)
+            json!(12.3456789)
         );
 
         write_string_value(&mem, 0x2000, "XoRLiO", "utf8", true).unwrap();
