@@ -2561,7 +2561,7 @@ handlers.ui_show_selftest = function(params)
 
         local mf = getMainForm and getMainForm() or nil
         local is_dark = true
-        local form_bg = 0x262626
+        local form_bg = 0x222222
         local text_fg = 0xEDEDED
         if mf then
             pcall(function()
@@ -2581,114 +2581,214 @@ handlers.ui_show_selftest = function(params)
             end)
         end
 
-        local memo_bg = is_dark and 0x181818 or 0xFFFFFF
-        local memo_fg = is_dark and 0xE6E6E6 or 0x181818
+        local memo_bg = is_dark and 0x161616 or 0xFFFFFF
+        local memo_fg = is_dark and 0xE8E8E8 or 0x181818
+        local muted_fg = is_dark and 0xA6A1A1 or 0x555555
         local all_passed = params.all_passed == true
         local passed_cnt = tonumber(params.passed_count) or 0
         local total_cnt = tonumber(params.total_count) or 6
+        local mcp_url = tostring(params.mcp_url or "")
         local report_text = tostring(params.report_text or "")
         local agent_prompt = tostring(params.agent_prompt or "")
 
         local f = createForm(false)
         f.Name = "CeMcpSelfTestForm"
         f.Caption = "Rust-CheatEngine-MCP — Bridge Self-Test"
-        f.ClientWidth = 720
-        f.ClientHeight = 516
         f.Color = form_bg
         pcall(function() f.Font.Color = text_fg end)
-        pcall(function() f.centerScreen() end)
         f.OnClose = function()
             ui_state.selftest_form = nil
             return caFree
         end
 
-        local lbl_status = createLabel(f)
-        lbl_status.Left = 16
-        lbl_status.Top = 14
-        lbl_status.Font.Size = 11
-        pcall(function() lbl_status.Font.Style = "[fsBold]" end)
-        if all_passed then
-            lbl_status.Caption = string.format("PASS — All %d/%d live MCP bridge checks passed", passed_cnt, total_cnt)
-            lbl_status.Font.Color = 0x5EC522 -- emerald green (BGR)
-        else
-            lbl_status.Caption = string.format("CHECK FAILED — %d/%d checks passed", passed_cnt, total_cnt)
-            lbl_status.Font.Color = 0x4444EF -- crimson red (BGR)
+        -- Measure real DPI & font metrics on the form canvas (works accurately at 100%, 125%, 150%, 175%, 200% DPI)
+        local dpi = 96
+        pcall(function()
+            if getScreenDPI then
+                local d = getScreenDPI()
+                if type(d) == "number" and d > dpi then dpi = d end
+            end
+        end)
+        pcall(function()
+            if Screen and type(Screen.PixelsPerInch) == "number" and Screen.PixelsPerInch > dpi then
+                dpi = Screen.PixelsPerInch
+            end
+        end)
+
+        local mono_font_size = 9
+        local mono_w = 8
+        local mono_h = 18
+        local ui_h = 18
+        local title_h = 24
+        pcall(function()
+            if mf and mf.Font then f.Canvas.Font.assign(mf.Font) end
+            ui_h = math.max(16, f.Canvas.getTextHeight("Ag") + 2)
+            f.Canvas.Font.Size = 11
+            pcall(function() f.Canvas.Font.Style = "[fsBold]" end)
+            title_h = math.max(22, f.Canvas.getTextHeight("Ag") + 4)
+            f.Canvas.Font.Style = "[]"
+            f.Canvas.Font.Name = "Consolas"
+            f.Canvas.Font.Size = mono_font_size
+            mono_w = math.max(7, f.Canvas.getTextWidth("0123456789ABCDEF") / 16)
+            mono_h = math.max(16, f.Canvas.getTextHeight("Ag") + 3)
+        end)
+
+        local scale = math.max(dpi / 96.0, ui_h / 16.0)
+        local function sc(v) return math.floor(v * scale + 0.5) end
+
+        -- Measure content bounds so all 6 checks + agent prompt fit cleanly with zero horizontal scroll
+        local rep_lines, max_rep_chars = 0, 74
+        for line in (report_text .. "\n"):gmatch("(.-)\r?\n") do
+            rep_lines = rep_lines + 1
+            if #line > max_rep_chars then max_rep_chars = #line end
+        end
+        local prm_lines, max_prm_chars = 0, 64
+        for line in (agent_prompt .. "\n"):gmatch("(.-)\r?\n") do
+            prm_lines = prm_lines + 1
+            if #line > max_prm_chars then max_prm_chars = #line end
         end
 
+        local scr_w, scr_h = 1920, 1080
+        pcall(function()
+            if getScreenWidth then scr_w = getScreenWidth() end
+            if getScreenHeight then scr_h = getScreenHeight() end
+            if Screen and Screen.WorkAreaWidth and Screen.WorkAreaWidth > 0 then scr_w = Screen.WorkAreaWidth end
+            if Screen and Screen.WorkAreaHeight and Screen.WorkAreaHeight > 0 then scr_h = Screen.WorkAreaHeight end
+        end)
+
+        local pad = sc(18)
+        local gap = sc(12)
+        local lbl_gap = sc(6)
+        local banner_h = title_h + ui_h + sc(22)
+        local btn_h = math.max(sc(34), ui_h + sc(14))
+
+        local needed_w = math.floor((math.max(max_rep_chars, 78) + 4) * mono_w) + pad * 2 + sc(28)
+        local form_w = math.max(sc(760), math.min(needed_w, scr_w - sc(80)))
+
+        local rep_h = math.max(sc(180), math.min(sc(360), (rep_lines + 1) * mono_h + sc(18)))
+        -- Estimate wrapped lines for prompt box
+        local chars_per_row = math.max(40, math.floor((form_w - pad * 2 - sc(26)) / mono_w))
+        local wrapped_prm = 0
+        for line in (agent_prompt .. "\n"):gmatch("(.-)\r?\n") do
+            wrapped_prm = wrapped_prm + math.max(1, math.ceil(#line / chars_per_row))
+        end
+        local prm_h = math.max(sc(110), math.min(sc(220), (wrapped_prm + 1) * mono_h + sc(18)))
+
+        local total_h = pad + banner_h + gap + ui_h + lbl_gap + rep_h + gap + ui_h + lbl_gap + prm_h + gap + btn_h + pad
+        local form_h = math.min(total_h, scr_h - sc(90))
+        if form_h < total_h then
+            local deficit = total_h - form_h
+            local cut_rep = math.floor(deficit * 0.6)
+            rep_h = math.max(sc(120), rep_h - cut_rep)
+            prm_h = math.max(sc(88), prm_h - (deficit - cut_rep))
+        end
+
+        f.ClientWidth = form_w
+        f.ClientHeight = form_h
+        pcall(function()
+            f.Constraints.MinWidth = sc(600)
+            f.Constraints.MinHeight = sc(440)
+        end)
+
+        -- 1. Styled top status banner card with colored accent rail
+        local accent_bgr = all_passed and 0x5EC522 or 0x4444EF
+        local banner_bg = is_dark and (all_passed and 0x1D281E or 0x1D1D2B) or (all_passed and 0xEAF8EE or 0xFDECEC)
+        local banner = createPanel(f)
+        pcall(function() banner.BevelOuter = "bvNone" end)
+        banner.Color = banner_bg
+        banner.Caption = ""
+
+        local rail = createPanel(banner)
+        pcall(function() rail.BevelOuter = "bvNone" end)
+        rail.Color = accent_bgr
+        rail.Caption = ""
+        rail.Left = 0
+        rail.Top = 0
+        rail.Width = sc(5)
+        rail.Height = banner_h
+
+        local lbl_status = createLabel(banner)
+        lbl_status.Left = sc(16)
+        lbl_status.Top = sc(9)
+        lbl_status.Font.Size = 11
+        pcall(function() lbl_status.Font.Style = "[fsBold]" end)
+        lbl_status.Font.Color = accent_bgr
+        if all_passed then
+            lbl_status.Caption = string.format("PASS — All %d/%d live MCP bridge checks passed", passed_cnt, total_cnt)
+        else
+            lbl_status.Caption = string.format("ATTENTION — %d/%d live MCP bridge checks passed", passed_cnt, total_cnt)
+        end
+
+        local lbl_sub = createLabel(banner)
+        lbl_sub.Left = sc(16)
+        lbl_sub.Top = sc(11) + title_h
+        lbl_sub.Font.Color = muted_fg
+        lbl_sub.Caption = string.format("Endpoint: %s   •   Verified over live loopback HTTP & CE Lua", mcp_url)
+
+        -- 2. Diagnostic report section
         local lbl_rep = createLabel(f)
-        lbl_rep.Left = 16
-        lbl_rep.Top = 44
-        lbl_rep.Caption = "Live Diagnostic Report (real loopback HTTP + JSON-RPC + CE Lua roundtrip):"
+        lbl_rep.Caption = "Live Diagnostic Report"
         lbl_rep.Font.Color = text_fg
+        pcall(function() lbl_rep.Font.Style = "[fsBold]" end)
 
         local memo_rep = createMemo(f)
-        memo_rep.Left = 16
-        memo_rep.Top = 66
-        memo_rep.Width = 688
-        memo_rep.Height = 230
         memo_rep.ReadOnly = true
         memo_rep.WordWrap = false
         memo_rep.Color = memo_bg
         memo_rep.Font.Color = memo_fg
         memo_rep.Font.Name = "Consolas"
-        memo_rep.Font.Size = 10
+        memo_rep.Font.Size = mono_font_size
         pcall(function() memo_rep.ScrollBars = "ssAutoBoth" end)
-        pcall(function() memo_rep.Anchors = "[akTop, akLeft, akRight]" end)
         memo_rep.Lines.Text = report_text
 
+        -- 3. AI Agent verification prompt section
         local lbl_prompt = createLabel(f)
-        lbl_prompt.Left = 16
-        lbl_prompt.Top = 308
-        lbl_prompt.Caption = "AI Agent Verification Prompt (paste into Antigravity / Claude / Cursor):"
+        lbl_prompt.Caption = "AI Agent Verification Prompt (paste into Antigravity / Claude / Cursor)"
         lbl_prompt.Font.Color = text_fg
+        pcall(function() lbl_prompt.Font.Style = "[fsBold]" end)
 
         local memo_prompt = createMemo(f)
-        memo_prompt.Left = 16
-        memo_prompt.Top = 330
-        memo_prompt.Width = 688
-        memo_prompt.Height = 120
         memo_prompt.ReadOnly = true
         memo_prompt.WordWrap = true
         memo_prompt.Color = memo_bg
         memo_prompt.Font.Color = is_dark and 0xFCD37D or 0x1E3A8A
         memo_prompt.Font.Name = "Consolas"
-        memo_prompt.Font.Size = 10
+        memo_prompt.Font.Size = mono_font_size
         pcall(function() memo_prompt.ScrollBars = "ssAutoVertical" end)
-        pcall(function() memo_prompt.Anchors = "[akTop, akLeft, akRight, akBottom]" end)
         memo_prompt.Lines.Text = agent_prompt
 
-        local btn_y = 468
+        -- 4. DPI-scaled buttons measured against actual UI text width
+        local function btn_width_for(text, min_base)
+            local tw = sc(min_base)
+            pcall(function()
+                if mf and mf.Font then f.Canvas.Font.assign(mf.Font) end
+                tw = math.max(tw, f.Canvas.getTextWidth(text) + sc(34))
+            end)
+            return tw
+        end
+
         local btn_prompt = createButton(f)
-        btn_prompt.Left = 16
-        btn_prompt.Top = btn_y
-        btn_prompt.Width = 175
-        btn_prompt.Height = 32
         btn_prompt.Caption = "Copy Agent Prompt"
-        pcall(function() btn_prompt.Anchors = "[akLeft, akBottom]" end)
+        btn_prompt.Width = btn_width_for("Copy Agent Prompt", 150)
+        btn_prompt.Height = btn_h
         btn_prompt.OnClick = function()
             if writeToClipboard then pcall(writeToClipboard, agent_prompt) end
             btn_prompt.Caption = "Prompt Copied!"
         end
 
         local btn_report = createButton(f)
-        btn_report.Left = 201
-        btn_report.Top = btn_y
-        btn_report.Width = 140
-        btn_report.Height = 32
         btn_report.Caption = "Copy Report"
-        pcall(function() btn_report.Anchors = "[akLeft, akBottom]" end)
+        btn_report.Width = btn_width_for("Copy Report", 115)
+        btn_report.Height = btn_h
         btn_report.OnClick = function()
             if writeToClipboard then pcall(writeToClipboard, report_text) end
             btn_report.Caption = "Report Copied!"
         end
 
         local btn_rerun = createButton(f)
-        btn_rerun.Left = 351
-        btn_rerun.Top = btn_y
-        btn_rerun.Width = 130
-        btn_rerun.Height = 32
         btn_rerun.Caption = "Re-run Test"
-        pcall(function() btn_rerun.Anchors = "[akLeft, akBottom]" end)
+        btn_rerun.Width = btn_width_for("Re-run Test", 110)
+        btn_rerun.Height = btn_h
         btn_rerun.OnClick = function()
             if ui_state.items.test_bridge then
                 pcall(function() ui_state.items.test_bridge.doClick() end)
@@ -2696,17 +2796,70 @@ handlers.ui_show_selftest = function(params)
         end
 
         local btn_close = createButton(f)
-        btn_close.Left = 594
-        btn_close.Top = btn_y
-        btn_close.Width = 110
-        btn_close.Height = 32
         btn_close.Caption = "Close"
-        pcall(function() btn_close.Anchors = "[akRight, akBottom]" end)
+        btn_close.Width = btn_width_for("Close", 92)
+        btn_close.Height = btn_h
         btn_close.OnClick = function()
             f.close()
         end
 
+        -- Responsive layout function (called initially and on any window resize)
+        local rep_ratio = rep_h / math.max(1, rep_h + prm_h)
+        local function layout()
+            local cw = f.ClientWidth
+            local ch = f.ClientHeight
+            local inner_w = math.max(sc(300), cw - pad * 2)
+
+            banner.Left = pad
+            banner.Top = pad
+            banner.Width = inner_w
+            banner.Height = banner_h
+            rail.Height = banner_h
+
+            local y = pad + banner_h + gap
+            local fixed_other = y + ui_h + lbl_gap + gap + ui_h + lbl_gap + gap + btn_h + pad
+            local avail_memos = math.max(sc(180), ch - fixed_other)
+            local cur_rep_h = math.max(sc(100), math.floor(avail_memos * rep_ratio))
+            local cur_prm_h = math.max(sc(76), avail_memos - cur_rep_h)
+
+            lbl_rep.Left = pad
+            lbl_rep.Top = y
+            y = y + ui_h + lbl_gap
+
+            memo_rep.Left = pad
+            memo_rep.Top = y
+            memo_rep.Width = inner_w
+            memo_rep.Height = cur_rep_h
+            y = y + cur_rep_h + gap
+
+            lbl_prompt.Left = pad
+            lbl_prompt.Top = y
+            y = y + ui_h + lbl_gap
+
+            memo_prompt.Left = pad
+            memo_prompt.Top = y
+            memo_prompt.Width = inner_w
+            memo_prompt.Height = cur_prm_h
+
+            local by = ch - pad - btn_h
+            local bgap = sc(10)
+            btn_prompt.Left = pad
+            btn_prompt.Top = by
+            btn_report.Left = btn_prompt.Left + btn_prompt.Width + bgap
+            btn_report.Top = by
+            btn_rerun.Left = btn_report.Left + btn_report.Width + bgap
+            btn_rerun.Top = by
+            btn_close.Left = cw - pad - btn_close.Width
+            btn_close.Top = by
+        end
+
+        layout()
+        f.OnResize = function()
+            pcall(layout)
+        end
+
         ui_state.selftest_form = f
+        pcall(function() f.centerScreen() end)
         f.show()
         pcall(function() f.bringToFront() end)
     end)
