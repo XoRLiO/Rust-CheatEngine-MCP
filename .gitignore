@@ -1,0 +1,30 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# Windows / MSVC
+*.exe
+*.dll
+*.lib
+*.exp
+*.ilk
+*.obj
+*.dmp
+Thumbs.db
+Desktop.ini
+
+# IDEs & Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Local config, logs, dumps & secrets
+.env
+.env.*
+*.log
+*.jsonl
+*_dump.*
+config.json
