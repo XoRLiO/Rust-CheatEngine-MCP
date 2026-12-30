@@ -16,30 +16,80 @@ use tokio::sync::{broadcast, watch};
 
 pub type PidChangeHook = Arc<dyn Fn(Option<u32>, Option<u32>) + Send + Sync>;
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProcessMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exe_path: Option<String>,
+    pub arch: String,
+    pub engine: String,
+    pub recommended_toolset: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anti_cheat: Vec<String>,
+    pub module_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pe_timestamp: Option<u32>,
+    pub kb_game_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestLogEvent {
     #[serde(default)]
     pub id: u64,
     pub timestamp_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_name: Option<String>,
     pub tool: String,
     pub duration_ms: u64,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditSessionHeader {
+    pub record_type: String,
+    pub timestamp_ms: u64,
+    pub time_utc: String,
+    pub server: String,
+    pub version: String,
+    pub process: ProcessMeta,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditLogRecord {
+    pub record_type: String,
     pub id: u64,
     pub timestamp_ms: u64,
     pub time_utc: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_name: Option<String>,
     pub tool: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub arguments: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
     pub duration_ms: u64,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,13 +132,13 @@ pub fn format_utc_date_and_iso(timestamp_ms: u64) -> (String, String) {
     (date, iso)
 }
 
-fn cap_audit_args(args: serde_json::Value) -> serde_json::Value {
-    const MAX_ARG_JSON_BYTES: usize = 4096;
-    let raw = args.to_string();
-    if raw.len() <= MAX_ARG_JSON_BYTES {
-        args
+fn cap_audit_json(val: serde_json::Value) -> serde_json::Value {
+    const MAX_JSON_BYTES: usize = 4096;
+    let raw = val.to_string();
+    if raw.len() <= MAX_JSON_BYTES {
+        val
     } else {
-        let mut end = MAX_ARG_JSON_BYTES;
+        let mut end = MAX_JSON_BYTES;
         while end > 0 && !raw.is_char_boundary(end) {
             end -= 1;
         }
@@ -97,6 +147,147 @@ fn cap_audit_args(args: serde_json::Value) -> serde_json::Value {
             "_original_bytes": raw.len(),
             "_preview": &raw[..end],
         })
+    }
+}
+
+pub fn sanitize_log_process_slug(process_name: Option<&str>, pid: Option<u32>) -> String {
+    if let Some(name) = process_name {
+        let trimmed = name.trim();
+        let stem = trimmed
+            .strip_suffix(".exe")
+            .or_else(|| trimmed.strip_suffix(".EXE"))
+            .unwrap_or(trimmed);
+        let mut slug = String::with_capacity(stem.len());
+        let mut last_sep = false;
+        for ch in stem.chars() {
+            let c = ch.to_ascii_lowercase();
+            if c.is_ascii_alphanumeric() || c == '-' {
+                slug.push(c);
+                last_sep = false;
+            } else if !last_sep && !slug.is_empty() {
+                slug.push('_');
+                last_sep = true;
+            }
+            if slug.len() >= 64 {
+                break;
+            }
+        }
+        let clean = slug.trim_matches('_');
+        if !clean.is_empty() {
+            return clean.to_string();
+        }
+    }
+    if let Some(p) = pid {
+        format!("pid_{p}")
+    } else {
+        "no_process".to_string()
+    }
+}
+
+fn inspect_process_meta(mem: &dyn MemoryBackend, kb_game_id: String) -> ProcessMeta {
+    let pid = mem.attached_pid();
+    let arch = if mem.is_64bit() { "x64" } else { "x86" }.to_string();
+    let Some(pid_val) = pid else {
+        return ProcessMeta {
+            pid: None,
+            process_name: None,
+            exe_path: None,
+            arch,
+            engine: "None".to_string(),
+            recommended_toolset: "all".to_string(),
+            anti_cheat: Vec::new(),
+            module_count: 0,
+            base_address: None,
+            image_size: None,
+            pe_timestamp: None,
+            kb_game_id,
+        };
+    };
+
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
+        TH32CS_SNAPMODULE32,
+    };
+
+    let mut process_name = None;
+    let mut exe_path = None;
+    let mut base_address = None;
+    let mut image_size = None;
+    let mut pe_timestamp = None;
+    let mut modules = Vec::new();
+
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid_val) };
+    if snap != INVALID_HANDLE_VALUE && !snap.is_null() {
+        let mut entry: MODULEENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
+        if unsafe { Module32FirstW(snap, &mut entry) } != 0 {
+            let mut first = true;
+            loop {
+                let name_end = entry
+                    .szModule
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szModule.len());
+                let name = String::from_utf16_lossy(&entry.szModule[..name_end]);
+                if first {
+                    first = false;
+                    let path_end = entry
+                        .szExePath
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExePath.len());
+                    let path = String::from_utf16_lossy(&entry.szExePath[..path_end]);
+                    let base = entry.modBaseAddr as usize as u64;
+                    process_name = Some(name.clone());
+                    if !path.is_empty() {
+                        exe_path = Some(path);
+                    }
+                    base_address = Some(format!("0x{base:X}"));
+                    image_size = Some(entry.modBaseSize);
+                    if let Ok(hdr) = mem.read_bytes(base, 0x400)
+                        && hdr.len() >= 0x40
+                        && &hdr[0..2] == b"MZ"
+                    {
+                        let e_lfanew =
+                            u32::from_le_bytes(hdr[0x3C..0x40].try_into().unwrap()) as usize;
+                        if e_lfanew + 0x18 <= hdr.len() && &hdr[e_lfanew..e_lfanew + 4] == b"PE\0\0"
+                        {
+                            pe_timestamp = Some(u32::from_le_bytes(
+                                hdr[e_lfanew + 8..e_lfanew + 12].try_into().unwrap(),
+                            ));
+                        }
+                    }
+                }
+                modules.push(name);
+                if unsafe { Module32NextW(snap, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+        unsafe { CloseHandle(snap) };
+    }
+
+    let (engine, recommended_toolset, anti_cheat) = if modules.is_empty() {
+        ("Unknown", "all", Vec::new())
+    } else {
+        let (eng, ts, ac) = crate::mcp::classify_engine_from_modules(&modules);
+        (eng, ts, ac.into_iter().map(String::from).collect())
+    };
+
+    ProcessMeta {
+        pid,
+        process_name,
+        exe_path,
+        arch,
+        engine: engine.to_string(),
+        recommended_toolset: recommended_toolset.to_string(),
+        anti_cheat,
+        module_count: modules.len(),
+        base_address,
+        image_size,
+        pe_timestamp,
+        kb_game_id,
     }
 }
 
@@ -149,6 +340,8 @@ pub struct AppState {
     pub recent_logs: Mutex<VecDeque<RequestLogEvent>>,
     next_log_id: AtomicU64,
     audit_log_lock: Mutex<()>,
+    last_audit_header_key: Mutex<Option<(PathBuf, Option<u32>)>>,
+    process_meta_cache: Mutex<Option<(Option<u32>, ProcessMeta)>>,
     pub server_running: RwLock<bool>,
     pub bound_port: AtomicU16,
     pub shutdown_tx: watch::Sender<bool>,
@@ -197,6 +390,8 @@ impl AppState {
             recent_logs: Mutex::new(VecDeque::with_capacity(200)),
             next_log_id: AtomicU64::new(1),
             audit_log_lock: Mutex::new(()),
+            last_audit_header_key: Mutex::new(None),
+            process_meta_cache: Mutex::new(None),
             server_running: RwLock::new(false),
             bound_port: AtomicU16::new(initial_port),
             shutdown_tx,
@@ -205,17 +400,63 @@ impl AppState {
         })
     }
 
+    pub fn current_process_meta(&self) -> ProcessMeta {
+        let pid = self.memory.attached_pid();
+        {
+            let guard = self
+                .process_meta_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_pid, meta)) = guard.as_ref()
+                && *cached_pid == pid
+            {
+                return meta.clone();
+            }
+        }
+        let kb_game_id = self.kb.active_game_id(self.memory.as_ref());
+        let meta = inspect_process_meta(self.memory.as_ref(), kb_game_id);
+        *self
+            .process_meta_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((pid, meta.clone()));
+        meta
+    }
+
     pub fn record_tool_log(&self, event: RequestLogEvent) {
-        self.record_tool_log_with_args(event, None);
+        self.record_tool_log_with_details(event, None, None);
     }
 
     pub fn record_tool_log_with_args(
         &self,
+        event: RequestLogEvent,
+        arguments: Option<serde_json::Value>,
+    ) {
+        self.record_tool_log_with_details(event, arguments, None);
+    }
+
+    pub fn record_tool_log_with_details(
+        &self,
         mut event: RequestLogEvent,
         arguments: Option<serde_json::Value>,
+        result: Option<serde_json::Value>,
     ) {
         if event.id == 0 {
             event.id = self.next_log_id.fetch_add(1, Ordering::Relaxed);
+        }
+        let meta = self.current_process_meta();
+        if event.pid.is_none() {
+            event.pid = meta.pid;
+        }
+        if event.process_name.is_none() {
+            event.process_name = meta.process_name.clone();
+        }
+        let capped_args = arguments.map(cap_audit_json);
+        let capped_result = result.map(cap_audit_json);
+        if event.arguments.is_none() {
+            event.arguments = capped_args;
+        }
+        if event.result.is_none() {
+            event.result = capped_result;
         }
         {
             let mut logs = self.recent_logs.lock().unwrap_or_else(|e| e.into_inner());
@@ -232,25 +473,27 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner())
             .auto_save_logs;
         if auto_save {
-            self.append_persistent_audit_log(&event, arguments);
+            self.append_persistent_audit_log(&event, &meta);
         }
     }
 
-    /// Appends a permanent JSONL audit entry under `<logs_dir>/mcp_calls_YYYY-MM-DD.jsonl`.
+    /// Appends a permanent JSONL audit entry under `<logs_dir>/<process>_YYYY-MM-DD.jsonl`.
+    /// Writes a `session_header` record at the top of each new file or PID change.
     /// Never deletes or truncates existing log files.
-    fn append_persistent_audit_log(
-        &self,
-        event: &RequestLogEvent,
-        arguments: Option<serde_json::Value>,
-    ) {
+    fn append_persistent_audit_log(&self, event: &RequestLogEvent, meta: &ProcessMeta) {
         let (date, time_utc) = format_utc_date_and_iso(event.timestamp_ms);
+        let slug = sanitize_log_process_slug(meta.process_name.as_deref(), meta.pid);
         let record = AuditLogRecord {
+            record_type: "tool_call".to_string(),
             id: event.id,
             timestamp_ms: event.timestamp_ms,
-            time_utc,
-            pid: self.memory.attached_pid(),
+            time_utc: time_utc.clone(),
+            pid: event.pid,
+            process_name: event.process_name.clone(),
             tool: event.tool.clone(),
-            arguments: arguments.map(cap_audit_args),
+            summary: event.summary.clone(),
+            arguments: event.arguments.clone(),
+            result: event.result.clone(),
             duration_ms: event.duration_ms,
             ok: event.ok,
             error_code: event.error_code.clone(),
@@ -263,13 +506,38 @@ impl AppState {
         if std::fs::create_dir_all(&self.logs_dir).is_err() {
             return;
         }
-        let path = self.logs_dir.join(format!("mcp_calls_{date}.jsonl"));
+        let path = self.logs_dir.join(format!("{slug}_{date}.jsonl"));
+        let file_is_empty = std::fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true);
+        let needs_header = {
+            let last = self
+                .last_audit_header_key
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            file_is_empty || last.as_ref() != Some(&(path.clone(), meta.pid))
+        };
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(path)
+            .open(&path)
         {
             use std::io::Write;
+            if needs_header {
+                let hdr = AuditSessionHeader {
+                    record_type: "session_header".to_string(),
+                    timestamp_ms: event.timestamp_ms,
+                    time_utc,
+                    server: "Rust-CheatEngine-MCP".to_string(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    process: meta.clone(),
+                };
+                if let Ok(hdr_line) = serde_json::to_string(&hdr) {
+                    let _ = writeln!(file, "{hdr_line}");
+                }
+                *self
+                    .last_audit_header_key
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some((path, meta.pid));
+            }
             let _ = writeln!(file, "{line}");
         }
     }
@@ -379,6 +647,10 @@ impl AppState {
         }
         self.mono_attached.store(false, Ordering::Release);
         *self.ue_context.write().unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .process_meta_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
 
         let hooks = self
             .pid_change_hooks

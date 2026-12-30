@@ -528,6 +528,138 @@ pub fn classify_engine_from_modules(modules: &[String]) -> (&'static str, &'stat
     }
 }
 
+fn truncate_inline(s: &str, max_chars: usize) -> String {
+    let clean = s.replace(['\r', '\n'], " ");
+    let mut out = String::new();
+    let mut count = 0usize;
+    for ch in clean.chars() {
+        if count >= max_chars {
+            out.push('…');
+            return out;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
+}
+
+fn summarize_tool_call(_tool: &str, args: &Value, res: &Value) -> String {
+    let mut in_parts: Vec<String> = Vec::new();
+    if let Some(obj) = args.as_object() {
+        for key in [
+            "module",
+            "module_name",
+            "address",
+            "pattern",
+            "aob",
+            "class_name",
+            "method_name",
+            "symbol",
+            "name",
+            "game_id",
+            "kind",
+            "path",
+            "query",
+            "id",
+            "type",
+            "command",
+            "code",
+        ] {
+            if let Some(v) = obj.get(key) {
+                let txt = match v {
+                    Value::String(s) if !s.trim().is_empty() => truncate_inline(s.trim(), 28),
+                    Value::Number(n) => n.to_string(),
+                    _ => continue,
+                };
+                in_parts.push(txt);
+                if in_parts.len() >= 2 {
+                    break;
+                }
+            }
+        }
+        if let Some(sz) = obj.get("size").and_then(Value::as_u64) {
+            in_parts.push(format!("{sz} B"));
+        }
+    }
+
+    let mut out_parts: Vec<String> = Vec::new();
+    if let Some(obj) = res.as_object() {
+        if let Some(pid) = obj.get("pid").or_else(|| obj.get("attached_pid")).and_then(Value::as_u64) {
+            if let Some(pname) = obj.get("name").or_else(|| obj.get("process_name")).and_then(Value::as_str) {
+                out_parts.push(format!("PID {pid} ({})", truncate_inline(pname, 24)));
+            } else {
+                out_parts.push(format!("PID {pid}"));
+            }
+        }
+        if let Some(eng) = obj.get("engine").and_then(Value::as_str) {
+            out_parts.push(eng.to_string());
+        }
+        for (arr_key, label) in [
+            ("matches", "matches"),
+            ("hits", "hits"),
+            ("results", "results"),
+            ("symbols", "symbols"),
+            ("modules", "modules"),
+            ("regions", "regions"),
+            ("instructions", "insns"),
+            ("classes", "classes"),
+            ("fields", "fields"),
+            ("methods", "methods"),
+            ("processes", "procs"),
+            ("breakpoints", "bps"),
+            ("patches", "patches"),
+            ("jobs", "jobs"),
+        ] {
+            if let Some(arr) = obj.get(arr_key).and_then(Value::as_array) {
+                out_parts.push(format!("{} {label}", arr.len()));
+                break;
+            }
+        }
+        if out_parts.is_empty() {
+            if let Some(cnt) = obj.get("count").or_else(|| obj.get("total")).and_then(Value::as_u64) {
+                out_parts.push(format!("{cnt} items"));
+            } else if let Some(bw) = obj.get("bytes_written").and_then(Value::as_u64) {
+                out_parts.push(format!("wrote {bw} B"));
+            } else if let Some(sz) = obj.get("size").and_then(Value::as_u64) {
+                out_parts.push(format!("{sz} B"));
+            }
+        }
+        if let Some(uniq) = obj.get("unique_in_module").and_then(Value::as_bool) {
+            out_parts.push(if uniq { "unique".into() } else { "non-unique".into() });
+        }
+        if let Some(valid) = obj.get("valid").and_then(Value::as_bool) {
+            out_parts.push(if valid { "valid".into() } else { "invalid".into() });
+        }
+        if let Some(val) = obj.get("value") {
+            let vtxt = match val {
+                Value::String(s) => truncate_inline(s, 30),
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                _ => String::new(),
+            };
+            if !vtxt.is_empty() {
+                out_parts.push(format!("= {vtxt}"));
+            }
+        } else if let Some(addr) = obj.get("address").and_then(Value::as_str)
+            && !in_parts.iter().any(|p| p.eq_ignore_ascii_case(addr))
+        {
+            out_parts.push(addr.to_string());
+        } else if let Some(note) = obj.get("note").and_then(Value::as_str) {
+            out_parts.push(truncate_inline(note, 40));
+        }
+    }
+
+    let left = in_parts.join(" ");
+    let right = out_parts.join(" · ");
+    let combined = match (left.is_empty(), right.is_empty()) {
+        (false, false) => format!("{left} → {right}"),
+        (false, true) => left,
+        (true, false) => right,
+        (true, true) => "OK".to_string(),
+    };
+    truncate_inline(&combined, 120)
+}
+
 async fn execute_single_tool(
     state: Arc<AppState>,
     registry: Arc<ToolRegistry>,
@@ -582,19 +714,26 @@ async fn execute_single_tool(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let start = Instant::now();
-    let logged_args = Some(args.clone());
+    let logged_args = args.clone();
     if let Err(err) = PolicyEngine::check(name, tool.tier, &cfg) {
-        state.record_tool_log_with_args(
+        let err_json = err.to_json_value();
+        state.record_tool_log_with_details(
             RequestLogEvent {
                 id: 0,
                 timestamp_ms: now_ms(),
+                pid: None,
+                process_name: None,
                 tool: name.to_string(),
                 duration_ms: start.elapsed().as_millis() as u64,
                 ok: false,
+                summary: None,
                 error_code: Some(format!("{:?}", err.error_code)),
                 message: Some(err.message.clone()),
+                arguments: None,
+                result: None,
             },
-            logged_args,
+            Some(logged_args),
+            Some(err_json),
         );
         return Err(err);
     }
@@ -602,29 +741,44 @@ async fn execute_single_tool(
     let res = (tool.handler)(state.clone(), args).await;
     let duration_ms = start.elapsed().as_millis() as u64;
     match &res {
-        Ok(_) => state.record_tool_log_with_args(
+        Ok(val) => {
+            let summary = summarize_tool_call(name, &logged_args, val);
+            state.record_tool_log_with_details(
+                RequestLogEvent {
+                    id: 0,
+                    timestamp_ms: now_ms(),
+                    pid: None,
+                    process_name: None,
+                    tool: name.to_string(),
+                    duration_ms,
+                    ok: true,
+                    summary: Some(summary),
+                    error_code: None,
+                    message: None,
+                    arguments: None,
+                    result: None,
+                },
+                Some(logged_args),
+                Some(val.clone()),
+            );
+        }
+        Err(err) => state.record_tool_log_with_details(
             RequestLogEvent {
                 id: 0,
                 timestamp_ms: now_ms(),
-                tool: name.to_string(),
-                duration_ms,
-                ok: true,
-                error_code: None,
-                message: None,
-            },
-            logged_args,
-        ),
-        Err(err) => state.record_tool_log_with_args(
-            RequestLogEvent {
-                id: 0,
-                timestamp_ms: now_ms(),
+                pid: None,
+                process_name: None,
                 tool: name.to_string(),
                 duration_ms,
                 ok: false,
+                summary: None,
                 error_code: Some(format!("{:?}", err.error_code)),
                 message: Some(err.message.clone()),
+                arguments: None,
+                result: None,
             },
-            logged_args,
+            Some(logged_args),
+            Some(err.to_json_value()),
         ),
     }
     res

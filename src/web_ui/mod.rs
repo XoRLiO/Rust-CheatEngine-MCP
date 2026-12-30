@@ -272,12 +272,18 @@ async fn ui_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
         .mono_attached
         .load(std::sync::atomic::Ordering::Acquire);
     let saved_log_files = state.list_saved_log_files().len();
+    let proc_meta = state.current_process_meta();
     Json(json!({
         "running": *state.server_running.read().unwrap_or_else(|e| e.into_inner()),
         "port": active_port,
         "mcp_url": format!("http://127.0.0.1:{active_port}/mcp"),
         "sse_url": format!("http://127.0.0.1:{active_port}/sse"),
-        "attached_pid": state.memory.attached_pid(),
+        "attached_pid": proc_meta.pid,
+        "process_name": proc_meta.process_name,
+        "exe_path": proc_meta.exe_path,
+        "engine": proc_meta.engine,
+        "anti_cheat": proc_meta.anti_cheat,
+        "process": proc_meta,
         "is_64bit": state.memory.is_64bit(),
         "mono_attached": mono_attached,
         "ue_initialized": ue_initialized,

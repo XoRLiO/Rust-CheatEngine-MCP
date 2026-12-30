@@ -917,25 +917,87 @@
 
     .log-inspector {
       display: none;
-      padding: 12px 20px;
+      flex-direction: column;
+      gap: 12px;
+      padding: 14px 20px 16px;
       background: var(--bg-card);
-      border-top: 1px solid var(--border);
-      font-family: var(--font-mono);
+      border-top: 1px solid var(--border-strong);
       font-size: 12px;
       color: var(--text-secondary);
-      justify-content: space-between;
-      align-items: center;
-      gap: 16px;
     }
 
     .log-inspector.open {
       display: flex;
     }
 
-    .log-inspector-text {
-      overflow-x: auto;
+    .inspector-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .inspector-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-family: var(--font-mono);
+    }
+
+    .inspector-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .inspector-summary {
+      padding: 8px 12px;
+      border-radius: var(--r-tag);
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+
+    .inspector-summary.err {
+      border-color: rgba(229, 72, 77, 0.35);
+      color: var(--negative);
+    }
+
+    .inspector-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .inspector-pane {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .inspector-pre {
+      margin: 0;
+      padding: 10px 12px;
+      max-height: 240px;
+      overflow: auto;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--r-control);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 17px;
+      color: var(--text-secondary);
       white-space: pre-wrap;
       word-break: break-word;
+    }
+
+    @media (max-width: 860px) {
+      .inspector-grid { grid-template-columns: 1fr; }
     }
 
     /* Custom subtle scrollbar */
@@ -1189,70 +1251,13 @@
       </div>
     </section>
 
-    <!-- Band 3: Runtime Policy -->
-    <section class="panel" data-reveal>
-      <div class="panel-head">
-        <span class="panel-title">Runtime policy</span>
-        <span class="stat-meta">Applies immediately and notifies connected clients</span>
-      </div>
-      <div class="policy-row">
-        <div class="field">
-          <label class="field-label" for="selProfile">Profile</label>
-          <div class="select-wrap">
-            <select id="selProfile" class="select-control" onchange="markDirty()">
-              <option value="readonly">readonly — Memory &amp; symbols</option>
-              <option value="analysis">analysis — Disassembly &amp; scans</option>
-              <option value="patch">patch — Memory writes &amp; injection</option>
-              <option value="full">full — Debugger &amp; Lua bridge</option>
-            </select>
-            <i data-lucide="chevron-down" class="select-chevron"></i>
-          </div>
-        </div>
-
-        <div class="field">
-          <label class="field-label" for="selToolset">Toolset</label>
-          <div class="select-wrap">
-            <select id="selToolset" class="select-control" onchange="markDirty()">
-              <option value="all">all — Full catalog</option>
-              <option value="minimal">minimal — Core read &amp; process</option>
-              <option value="reverse">reverse — Disassembly &amp; structs</option>
-              <option value="unity">unity — Unity / Mono</option>
-              <option value="unreal">unreal — Unreal Engine</option>
-            </select>
-            <i data-lucide="chevron-down" class="select-chevron"></i>
-          </div>
-        </div>
-
-        <div class="field">
-          <span class="field-label">Host execution</span>
-          <label class="toggle-field" for="chkShell">
-            <span class="toggle-text">
-              <span>Shell access</span>
-              <span class="keycap">allow_shell</span>
-            </span>
-            <span class="switch">
-              <input type="checkbox" id="chkShell" checked onchange="markDirty()">
-              <span class="switch-track"><span class="switch-thumb"></span></span>
-            </span>
-          </label>
-        </div>
-
-        <div class="policy-actions">
-          <span class="dirty-note" id="dirtyNote">Unsaved</span>
-          <button type="button" class="btn btn-primary" id="btnSave" onclick="saveConfig()">
-            <span>Save changes</span>
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <!-- Band 4: Live Request Log -->
+    <!-- Band 3: Live Request Log -->
     <section class="panel" data-reveal>
       <div class="panel-head">
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
           <span class="panel-title">Live request log</span>
           <span class="stat-meta mono" id="logCount">0 calls</span>
-          <label class="toggle-field" for="chkAutoSaveLogs" id="autoSaveWrap" style="height:28px;padding:0 10px;gap:8px" title="Automatically append every AI tool call to permanent daily JSONL logs">
+          <label class="toggle-field" for="chkAutoSaveLogs" id="autoSaveWrap" style="height:28px;padding:0 10px;gap:8px" title="Automatically append every AI tool call to per-process daily JSONL logs">
             <span class="toggle-text" style="font-size:12px;gap:6px">
               <span class="dot online" id="autoSaveDot"></span>
               <span>Auto-save</span>
@@ -1267,7 +1272,7 @@
         <div class="log-controls">
           <div class="search-wrap">
             <i data-lucide="search"></i>
-            <input id="logSearch" type="text" class="search-input" placeholder="Filter by tool" oninput="renderLogs()">
+            <input id="logSearch" type="text" class="search-input" placeholder="Filter tool or details" oninput="renderLogs()">
           </div>
 
           <div class="segmented" role="group" aria-label="Filter by status">
@@ -1303,15 +1308,34 @@
           </div>
         </div>
         <div class="log-inspector" id="logInspector">
-          <div class="log-inspector-text" id="logInspectorText"></div>
-          <button type="button" class="icon-btn" title="Close details" onclick="closeInspector()">
-            <i data-lucide="x"></i>
-          </button>
+          <div class="inspector-head">
+            <div class="inspector-meta" id="inspectorMeta"></div>
+            <div class="inspector-actions">
+              <button type="button" class="btn btn-sm" id="btnCopyLogJson" onclick="copySelectedLogJson(this)">
+                <i data-lucide="copy"></i>
+                <span>Copy JSON</span>
+              </button>
+              <button type="button" class="icon-btn" title="Close details" onclick="closeInspector()">
+                <i data-lucide="x"></i>
+              </button>
+            </div>
+          </div>
+          <div class="inspector-summary" id="inspectorSummary"></div>
+          <div class="inspector-grid">
+            <div class="inspector-pane">
+              <span class="field-label">Arguments (Input)</span>
+              <pre class="inspector-pre" id="inspectorArgs">{}</pre>
+            </div>
+            <div class="inspector-pane">
+              <span class="field-label" id="inspectorResLabel">Result (Output)</span>
+              <pre class="inspector-pre" id="inspectorRes">—</pre>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Band 5: Async Jobs, Patch Undo & Game Knowledge Base -->
+    <!-- Band 4: Operations, Knowledge Base & Runtime Policy -->
     <section class="panel" data-reveal>
       <div class="panel-head">
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
@@ -1320,6 +1344,7 @@
             <button type="button" class="seg-btn active" onclick="selectWsTab('kb', this)">Game KB</button>
             <button type="button" class="seg-btn" onclick="selectWsTab('patches', this)">Patch Undo (<span id="patchBadge">0</span>)</button>
             <button type="button" class="seg-btn" onclick="selectWsTab('jobs', this)">Async Jobs (<span id="jobBadge">0</span>)</button>
+            <button type="button" class="seg-btn" onclick="selectWsTab('policy', this)">Runtime Policy</button>
           </div>
         </div>
         <button type="button" class="btn btn-ghost btn-sm" onclick="refreshWorkspaceData()">
@@ -1386,6 +1411,62 @@
             </thead>
             <tbody id="jobsBody"></tbody>
           </table>
+        </div>
+      </div>
+
+      <!-- Runtime Policy Pane -->
+      <div class="ws-pane" id="pane-policy">
+        <div style="margin-bottom:12px">
+          <span class="stat-meta">Applies immediately and notifies connected MCP clients</span>
+        </div>
+        <div class="policy-row" style="padding:0">
+          <div class="field">
+            <label class="field-label" for="selProfile">Profile</label>
+            <div class="select-wrap">
+              <select id="selProfile" class="select-control" onchange="markDirty()">
+                <option value="readonly">readonly — Memory &amp; symbols</option>
+                <option value="analysis">analysis — Disassembly &amp; scans</option>
+                <option value="patch">patch — Memory writes &amp; injection</option>
+                <option value="full">full — Debugger &amp; Lua bridge</option>
+              </select>
+              <i data-lucide="chevron-down" class="select-chevron"></i>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="selToolset">Toolset</label>
+            <div class="select-wrap">
+              <select id="selToolset" class="select-control" onchange="markDirty()">
+                <option value="all">all — Full catalog</option>
+                <option value="minimal">minimal — Core read &amp; process</option>
+                <option value="reverse">reverse — Disassembly &amp; structs</option>
+                <option value="unity">unity — Unity / Mono</option>
+                <option value="unreal">unreal — Unreal Engine</option>
+              </select>
+              <i data-lucide="chevron-down" class="select-chevron"></i>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Host execution</span>
+            <label class="toggle-field" for="chkShell">
+              <span class="toggle-text">
+                <span>Shell access</span>
+                <span class="keycap">allow_shell</span>
+              </span>
+              <span class="switch">
+                <input type="checkbox" id="chkShell" checked onchange="markDirty()">
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </span>
+            </label>
+          </div>
+
+          <div class="policy-actions">
+            <span class="dirty-note" id="dirtyNote">Unsaved</span>
+            <button type="button" class="btn btn-primary" id="btnSave" onclick="saveConfig()">
+              <span>Save changes</span>
+            </button>
+          </div>
         </div>
       </div>
     </section>
@@ -1580,15 +1661,30 @@
 
         const pidEl = document.getElementById('pid');
         const archEl = document.getElementById('archBadge');
+        const pidMeta = document.getElementById('pidMeta');
         if (state.attached_pid) {
-          pidEl.textContent = String(state.attached_pid);
+          const pname = state.process_name || '';
+          pidEl.textContent = pname ? pname : String(state.attached_pid);
+          pidEl.style.fontSize = pname ? '18px' : '24px';
+          pidEl.title = state.exe_path || (pname ? `${pname} (PID ${state.attached_pid})` : `PID ${state.attached_pid}`);
           archEl.textContent = state.is_64bit ? 'x64' : 'x86';
           archEl.style.display = 'inline-flex';
-          document.getElementById('pidMeta').textContent = 'Active Cheat Engine handle';
+          const parts = ['PID ' + state.attached_pid];
+          if (state.engine && state.engine !== 'None' && state.engine !== 'Unknown') {
+            parts.push(state.engine);
+          }
+          if (Array.isArray(state.anti_cheat) && state.anti_cheat.length) {
+            parts.push('AC: ' + state.anti_cheat.join(', '));
+          }
+          pidMeta.textContent = parts.join(' · ');
+          pidMeta.title = state.exe_path || pidMeta.textContent;
         } else {
           pidEl.textContent = 'None';
+          pidEl.style.fontSize = '24px';
+          pidEl.title = '';
           archEl.style.display = 'none';
-          document.getElementById('pidMeta').textContent = 'No target process attached';
+          pidMeta.textContent = 'No target process attached';
+          pidMeta.title = '';
         }
 
         document.getElementById('prof').textContent = state.config.profile;
@@ -1696,11 +1792,17 @@
       return {
         _id: serverId > 0 ? serverId : ++seqId,
         server_id: serverId,
+        timestamp_ms: ev.timestamp_ms || ev.ts || Date.now(),
+        pid: ev.pid ?? null,
+        process_name: ev.process_name || '',
         ok: !!ev.ok,
         tool: ev.tool || 'unknown',
         duration_ms: Number(ev.duration_ms || 0),
+        summary: ev.summary || '',
         error_code: ev.error_code || '',
         message: ev.message || '',
+        arguments: ev.arguments ?? null,
+        result: ev.result ?? null,
         time: ev.time || formatTime(ev.timestamp_ms || ev.ts)
       };
     }
@@ -1865,6 +1967,35 @@
       document.querySelectorAll('.log-row.selected').forEach(r => r.classList.remove('selected'));
     }
 
+    function prettyJson(val, emptyFallback) {
+      if (val === null || val === undefined) return emptyFallback;
+      try {
+        return JSON.stringify(val, null, 2);
+      } catch {
+        return String(val);
+      }
+    }
+
+    function copySelectedLogJson(btn) {
+      const item = logItems.find(x => x._id === selectedIdx);
+      if (!item) return;
+      const payload = {
+        id: item.server_id || item._id,
+        time: item.time,
+        pid: item.pid,
+        process_name: item.process_name || undefined,
+        tool: item.tool,
+        duration_ms: item.duration_ms,
+        ok: item.ok,
+        summary: item.summary || undefined,
+        error_code: item.error_code || undefined,
+        message: item.message || undefined,
+        arguments: item.arguments,
+        result: item.result
+      };
+      copyWithIcon(JSON.stringify(payload, null, 2), 'Log entry JSON copied', btn);
+    }
+
     function selectLogRow(id) {
       const item = logItems.find(x => x._id === id);
       if (!item) return;
@@ -1876,11 +2007,25 @@
       document.querySelectorAll('.log-row').forEach(r => {
         r.classList.toggle('selected', Number(r.dataset.id) === id);
       });
+      const procTag = item.process_name
+        ? `${item.process_name}${item.pid ? ' (' + item.pid + ')' : ''}`
+        : (item.pid ? 'PID ' + item.pid : '');
+      document.getElementById('inspectorMeta').innerHTML = `
+        <span class="status-cell ${item.ok ? 'ok' : 'err'}"><span class="dot ${item.ok ? 'online' : 'offline'}"></span>${item.ok ? 'OK' : 'ERR'}</span>
+        <span style="color:var(--text-primary);font-weight:500">${esc(item.tool)}</span>
+        <span class="keycap">${item.duration_ms} ms</span>
+        <span style="color:var(--text-muted)">${esc(item.time)}</span>
+        ${procTag ? `<span class="keycap">${esc(procTag)}</span>` : ''}
+      `;
+      const sumEl = document.getElementById('inspectorSummary');
       const detail = item.error_code
         ? `${item.error_code}${item.message ? ': ' + item.message : ''}`
-        : (item.message || 'Completed with no error');
-      document.getElementById('logInspectorText').textContent =
-        `[${item.time}] ${item.tool} (${item.duration_ms} ms) — ${detail}`;
+        : (item.summary || item.message || 'Completed with no error');
+      sumEl.textContent = detail;
+      sumEl.className = 'inspector-summary' + (item.ok ? '' : ' err');
+      document.getElementById('inspectorArgs').textContent = prettyJson(item.arguments, '{}');
+      document.getElementById('inspectorResLabel').textContent = item.ok ? 'Result (Output)' : 'Error (Output)';
+      document.getElementById('inspectorRes').textContent = prettyJson(item.result, detail);
       document.getElementById('logInspector').classList.add('open');
     }
 
@@ -1985,7 +2130,10 @@
       const filtered = logItems.filter(ev => {
         if (logFilter === 'ok' && !ev.ok) return false;
         if (logFilter === 'err' && ev.ok) return false;
-        if (query && !ev.tool.toLowerCase().includes(query)) return false;
+        if (query) {
+          const hay = `${ev.tool} ${ev.summary} ${ev.message} ${ev.error_code}`.toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
         return true;
       });
 
@@ -2005,7 +2153,7 @@
         const dotCls = ev.ok ? 'online' : 'offline';
         const detailText = ev.error_code
           ? `${ev.error_code}${ev.message ? ': ' + ev.message : ''}`
-          : (ev.message || '—');
+          : (ev.summary || ev.message || 'OK');
         const sel = ev._id === selectedIdx ? ' selected' : '';
         return `<div class="log-row${sel}" data-id="${ev._id}" tabindex="0" onclick="selectLogRow(${ev._id})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectLogRow(${ev._id})}">
           <span class="status-cell ${cls}"><span class="dot ${dotCls}"></span>${ev.ok ? 'OK' : 'ERR'}</span>

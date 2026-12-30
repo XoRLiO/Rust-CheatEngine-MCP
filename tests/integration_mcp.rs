@@ -727,8 +727,8 @@ async fn test_auto_save_audit_logs_persist_every_tool_call_and_list_files() {
     }
 
     let files = state.list_saved_log_files();
-    assert_eq!(files.len(), 1, "daily mcp_calls_YYYY-MM-DD.jsonl must be created");
-    assert!(files[0].name.starts_with("mcp_calls_"));
+    assert_eq!(files.len(), 1, "per-process daily JSONL log must be created");
+    assert!(files[0].name.starts_with("pid_1234_"));
     assert!(files[0].name.ends_with(".jsonl"));
 
     let raw = std::fs::read_to_string(state.logs_dir.join(&files[0].name)).unwrap();
@@ -736,11 +736,17 @@ async fn test_auto_save_audit_logs_persist_every_tool_call_and_list_files() {
         .lines()
         .map(|l| serde_json::from_str(l).expect("valid JSONL line"))
         .collect();
-    assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0]["tool"], "read_memory");
-    assert_eq!(lines[0]["arguments"]["address"], "0x1000");
-    assert_eq!(lines[0]["ok"], true);
-    assert_eq!(lines[1]["id"], 2);
+    assert_eq!(lines.len(), 3, "session_header + 2 tool_call lines expected");
+    assert_eq!(lines[0]["record_type"], "session_header");
+    assert_eq!(lines[0]["process"]["pid"], 1234);
+    assert_eq!(lines[0]["process"]["arch"], "x64");
+    assert_eq!(lines[1]["record_type"], "tool_call");
+    assert_eq!(lines[1]["tool"], "read_memory");
+    assert_eq!(lines[1]["arguments"]["address"], "0x1000");
+    assert_eq!(lines[1]["result"]["size"], 4);
+    assert!(lines[1]["summary"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(lines[1]["ok"], true);
+    assert_eq!(lines[2]["id"], 2);
 
     // Authenticate dashboard cookie and verify /ui/api/logs/files returns the saved file
     let req_ui = Request::builder()
