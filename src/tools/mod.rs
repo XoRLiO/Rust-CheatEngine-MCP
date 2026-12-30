@@ -1,7 +1,9 @@
 pub mod core;
 pub mod disasm;
 pub mod memory;
+pub mod native_re;
 pub mod pe_analysis;
+pub mod scanner;
 pub mod system;
 
 use crate::mcp::ToolRegistry;
