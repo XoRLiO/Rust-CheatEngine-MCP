@@ -108,16 +108,32 @@ impl ToolRegistry {
                         .clone();
                     let pid = state.memory.attached_pid();
                     let active_port = state.active_port();
+                    let configured_port = state.configured_port();
+                    let port_fallback = state.port_is_fallback();
+                    let fallback_reason = state
+                        .port_fallback_reason
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
                     Ok(json!({
                         "success": true,
                         "version": env!("CARGO_PKG_VERSION"),
                         "port": active_port,
+                        "configured_port": configured_port,
+                        "port_fallback": port_fallback,
+                        "port_fallback_reason": fallback_reason,
                         "profile": cfg.profile,
                         "toolset": cfg.toolset,
                         "allow_shell": cfg.allow_shell,
+                        "auto_port_fallback": cfg.auto_port_fallback,
                         "attached_pid": pid,
                         "is_64bit": state.memory.is_64bit(),
                         "mcp_url": format!("http://127.0.0.1:{active_port}/mcp"),
+                        "sse_url": format!("http://127.0.0.1:{active_port}/sse"),
+                        "health_url": format!("http://127.0.0.1:{active_port}/health"),
+                        "discovery_file": state.discovery_path.display().to_string(),
+                        "request_count": state.request_count.load(std::sync::atomic::Ordering::Relaxed),
+                        "active_sse_clients": state.active_sse_clients.load(std::sync::atomic::Ordering::Relaxed),
                     }))
                 })
             }),

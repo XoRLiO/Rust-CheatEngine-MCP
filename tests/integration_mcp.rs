@@ -13,6 +13,7 @@ use tower::ServiceExt;
 fn test_app(profile: Profile, allow_shell: bool) -> (Arc<AppState>, axum::Router) {
     let cfg = Config {
         port: 8765,
+        auto_port_fallback: true,
         auto_start: true,
         profile,
         toolset: vec!["all".to_string()],
@@ -816,4 +817,74 @@ async fn test_generate_code_injection_falls_back_to_native_aob_on_ce_error_marke
     assert!(script.contains("aobscan(INJECT_TEST,0F 29 7C 24 70"));
     assert!(script.contains("db 0F 29 7C 24 70"));
     assert!(!script.contains("ERROR:"));
+}
+
+#[tokio::test]
+async fn test_health_endpoint_discovery_file_and_stale_session_recovery() {
+    let (state, router) = test_app(Profile::Full, false);
+    *state.server_running.write().unwrap() = true;
+    state.bound_port.store(8766, std::sync::atomic::Ordering::Release);
+    state.set_port_fallback_reason(Some("Preferred port 8765 busy".to_string()));
+    state.write_discovery_file();
+
+    // 1. Discovery file contains fallback port and exact URLs
+    let disc_raw = std::fs::read_to_string(&state.discovery_path).expect("server.json written");
+    let disc: Value = serde_json::from_str(&disc_raw).unwrap();
+    assert_eq!(disc["server"], "Rust-CheatEngine-MCP");
+    assert_eq!(disc["running"], true);
+    assert_eq!(disc["port"], 8766);
+    assert_eq!(disc["configured_port"], 8765);
+    assert_eq!(disc["port_fallback"], true);
+    assert_eq!(disc["mcp_url"], "http://127.0.0.1:8766/mcp");
+
+    // 2. GET /health returns identity without auth token and sets server header
+    let req_health = Request::builder()
+        .method("GET")
+        .uri("/health")
+        .header(header::HOST, "127.0.0.1:8766")
+        .body(Body::empty())
+        .unwrap();
+    let resp_health = router.clone().oneshot(req_health).await.unwrap();
+    assert_eq!(resp_health.status(), StatusCode::OK);
+    assert_eq!(
+        resp_health.headers().get("x-ce-mcp-server").and_then(|v| v.to_str().ok()),
+        Some("Rust-CheatEngine-MCP")
+    );
+    let health_bytes = resp_health.into_body().collect().await.unwrap().to_bytes();
+    let health: Value = serde_json::from_slice(&health_bytes).unwrap();
+    assert_eq!(health["ok"], true);
+    assert_eq!(health["port_fallback"], true);
+    assert_eq!(health["port"], 8766);
+
+    // 3. POST /mcp with a stale mcp-session-id recovers seamlessly instead of rejecting
+    let req_stale = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::HOST, "127.0.0.1:8766")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("mcp-session-id", "stale-session-from-before-restart")
+        .body(Body::from(json!({ "jsonrpc": "2.0", "id": 77, "method": "ping" }).to_string()))
+        .unwrap();
+    let resp_stale = router.clone().oneshot(req_stale).await.unwrap();
+    assert_eq!(resp_stale.status(), StatusCode::OK);
+    assert_eq!(
+        resp_stale.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()),
+        Some("stale-session-from-before-restart")
+    );
+    assert!(state.request_count.load(std::sync::atomic::Ordering::Relaxed) >= 1);
+
+    // 4. POST /messages with an expired legacy SSE sessionId returns 404 with clear reconnect hint
+    let req_expired = Request::builder()
+        .method("POST")
+        .uri("/messages?sessionId=expired-id")
+        .header(header::HOST, "127.0.0.1:8766")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "jsonrpc": "2.0", "id": 78, "method": "ping" }).to_string()))
+        .unwrap();
+    let resp_expired = router.oneshot(req_expired).await.unwrap();
+    assert_eq!(resp_expired.status(), StatusCode::NOT_FOUND);
+    let exp_bytes = resp_expired.into_body().collect().await.unwrap().to_bytes();
+    let exp_val: Value = serde_json::from_slice(&exp_bytes).unwrap();
+    assert_eq!(exp_val["error"], "Unknown SSE sessionId");
+    assert!(exp_val["hint"].as_str().unwrap().contains("/mcp"));
 }

@@ -324,6 +324,7 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub data_dir: PathBuf,
     pub logs_dir: PathBuf,
+    pub discovery_path: PathBuf,
     pub memory: Arc<dyn MemoryBackend>,
     pub lua: Arc<dyn LuaExecutor>,
     pub jobs: Arc<JobManager>,
@@ -344,9 +345,22 @@ pub struct AppState {
     process_meta_cache: Mutex<Option<(Option<u32>, ProcessMeta)>>,
     pub server_running: RwLock<bool>,
     pub bound_port: AtomicU16,
+    pub server_started_at_ms: AtomicU64,
+    pub last_server_error: RwLock<Option<String>>,
+    pub port_fallback_reason: RwLock<Option<String>>,
+    pub request_count: AtomicU64,
+    pub active_sse_clients: AtomicU64,
+    pub last_request_ms: AtomicU64,
     pub shutdown_tx: watch::Sender<bool>,
     last_pid: Mutex<Option<u32>>,
     pid_change_hooks: Mutex<Vec<PidChangeHook>>,
+}
+
+pub fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 impl AppState {
@@ -363,6 +377,7 @@ impl AppState {
         let journal_path = data_dir.join("patch_journal.jsonl");
         let games_dir = data_dir.join("games");
         let logs_dir = data_dir.join("logs");
+        let discovery_path = data_dir.join("server.json");
         let (ui_events, _) = broadcast::channel(256);
         let (mcp_notifications, _) = broadcast::channel(64);
         let (shutdown_tx, _) = watch::channel(false);
@@ -374,6 +389,7 @@ impl AppState {
             config_path,
             data_dir,
             logs_dir,
+            discovery_path,
             memory,
             lua,
             jobs: JobManager::new(),
@@ -394,6 +410,12 @@ impl AppState {
             process_meta_cache: Mutex::new(None),
             server_running: RwLock::new(false),
             bound_port: AtomicU16::new(initial_port),
+            server_started_at_ms: AtomicU64::new(0),
+            last_server_error: RwLock::new(None),
+            port_fallback_reason: RwLock::new(None),
+            request_count: AtomicU64::new(0),
+            active_sse_clients: AtomicU64::new(0),
+            last_request_ms: AtomicU64::new(0),
             shutdown_tx,
             last_pid: Mutex::new(initial_pid),
             pid_change_hooks: Mutex::new(Vec::new()),
@@ -600,12 +622,123 @@ impl AppState {
         format!("http://127.0.0.1:{}/mcp", self.active_port())
     }
 
+    pub fn sse_url(&self) -> String {
+        format!("http://127.0.0.1:{}/sse", self.active_port())
+    }
+
+    pub fn health_url(&self) -> String {
+        format!("http://127.0.0.1:{}/health", self.active_port())
+    }
+
     pub fn dashboard_url(&self) -> String {
         format!(
             "http://127.0.0.1:{}/ui?token={}",
             self.active_port(),
             self.session_token
         )
+    }
+
+    pub fn is_server_running(&self) -> bool {
+        *self.server_running.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn port_is_fallback(&self) -> bool {
+        self.is_server_running() && self.active_port() != self.configured_port()
+    }
+
+    pub fn record_http_activity(&self) {
+        self.request_count.fetch_add(1, Ordering::Relaxed);
+        self.last_request_ms.store(now_unix_ms(), Ordering::Release);
+    }
+
+    pub fn set_last_server_error(&self, err: Option<String>) {
+        *self.last_server_error.write().unwrap_or_else(|e| e.into_inner()) = err;
+    }
+
+    pub fn set_port_fallback_reason(&self, reason: Option<String>) {
+        *self.port_fallback_reason.write().unwrap_or_else(|e| e.into_inner()) = reason;
+    }
+
+    pub fn health_snapshot(&self) -> serde_json::Value {
+        let running = self.is_server_running();
+        let active_port = self.active_port();
+        let configured_port = self.configured_port();
+        let fallback = running && active_port != configured_port;
+        let fallback_reason = self
+            .port_fallback_reason
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let last_error = self
+            .last_server_error
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let started_at_ms = self.server_started_at_ms.load(Ordering::Acquire);
+        let now = now_unix_ms();
+        let uptime_ms = if running && started_at_ms > 0 {
+            now.saturating_sub(started_at_ms)
+        } else {
+            0
+        };
+        let proc_meta = self.current_process_meta();
+        let req_count = self.request_count.load(Ordering::Relaxed);
+        let last_req = self.last_request_ms.load(Ordering::Acquire);
+        let sse_clients = self.active_sse_clients.load(Ordering::Relaxed);
+
+        serde_json::json!({
+            "ok": running,
+            "server": "Rust-CheatEngine-MCP",
+            "version": env!("CARGO_PKG_VERSION"),
+            "running": running,
+            "ce_pid": std::process::id(),
+            "port": active_port,
+            "configured_port": configured_port,
+            "port_fallback": fallback,
+            "port_fallback_reason": fallback_reason,
+            "last_error": last_error,
+            "mcp_url": format!("http://127.0.0.1:{active_port}/mcp"),
+            "sse_url": format!("http://127.0.0.1:{active_port}/sse"),
+            "health_url": format!("http://127.0.0.1:{active_port}/health"),
+            "discovery_file": self.discovery_path.display().to_string(),
+            "attached_pid": proc_meta.pid,
+            "process_name": proc_meta.process_name,
+            "request_count": req_count,
+            "last_request_ms": last_req,
+            "active_sse_clients": sse_clients,
+            "started_at_ms": started_at_ms,
+            "updated_at_ms": now,
+            "uptime_ms": uptime_ms,
+        })
+    }
+
+    /// Atomically writes `%LOCALAPPDATA%\CE-MCP\server.json` so AI clients and helper
+    /// launchers can discover the active port even after automatic port fallback.
+    pub fn write_discovery_file(&self) {
+        let Some(parent) = self.discovery_path.parent() else {
+            return;
+        };
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+        let payload = self.health_snapshot();
+        let Ok(json) = serde_json::to_string_pretty(&payload) else {
+            return;
+        };
+        let tmp_name = format!(
+            "{}.{}.tmp",
+            self.discovery_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("server.json"),
+            uuid::Uuid::new_v4().simple()
+        );
+        let tmp = self.discovery_path.with_file_name(tmp_name);
+        if std::fs::write(&tmp, json).is_ok()
+            && let Err(_) = std::fs::rename(&tmp, &self.discovery_path)
+        {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 
     pub fn signal_shutdown(&self) {
@@ -665,6 +798,9 @@ impl AppState {
             old_pid: old,
             new_pid: current,
         });
+        if self.is_server_running() {
+            self.write_discovery_file();
+        }
         Some((old, current))
     }
 

@@ -1,6 +1,7 @@
 pub mod ce_sdk;
 pub mod config;
 pub mod error;
+pub mod icons;
 pub mod jobs;
 pub mod journal;
 pub mod kb;
@@ -31,6 +32,8 @@ static PLUGIN_NAME: &[u8] = b"Rust-CheatEngine-MCP v0.1.0 (XoRLiO - https://xorl
 static MENU_START_STOP: &[u8] = b"MCP: Start / Stop\0";
 static MENU_OPEN_DASHBOARD: &[u8] = b"MCP: Open Dashboard\0";
 static MENU_COPY_URL: &[u8] = b"MCP: Copy MCP URL\0";
+static MENU_RESTART_SERVER: &[u8] = b"MCP: Restart Server\0";
+static MENU_OPEN_LOGS: &[u8] = b"MCP: Open Logs Folder\0";
 static EMPTY_CSTR: &[u8] = b"\0";
 
 struct RunningServer {
@@ -57,14 +60,141 @@ pub fn log_line(msg: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let (_, iso) = state::format_utc_date_and_iso(state::now_unix_ms());
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
     {
         use std::io::Write;
-        let _ = writeln!(file, "{msg}");
+        let _ = writeln!(file, "[{iso}] {msg}");
     }
+}
+
+/// Binds the loopback MCP HTTP listener on `preferred_port`.
+/// If `AddrInUse` occurs and `auto_fallback` is enabled, automatically tries
+/// `preferred_port + 1 ..= preferred_port + 30`, then ephemeral port `0`.
+pub async fn bind_mcp_listener(
+    preferred_port: u16,
+    auto_fallback: bool,
+) -> Result<(tokio::net::TcpListener, u16, Option<String>), String> {
+    let primary_addr = std::net::SocketAddr::from(([127, 0, 0, 1], preferred_port));
+    match tokio::net::TcpListener::bind(primary_addr).await {
+        Ok(listener) => {
+            let actual = listener
+                .local_addr()
+                .map(|a| a.port())
+                .unwrap_or(preferred_port);
+            return Ok((listener, actual, None));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && auto_fallback => {
+            log_line(&format!(
+                "[WARN] Preferred port {preferred_port} is busy (another process/bridge?); searching for fallback port..."
+            ));
+        }
+        Err(e) => {
+            return Err(format!("Failed to bind {primary_addr}: {e}"));
+        }
+    }
+
+    for offset in 1u16..=30u16 {
+        let Some(candidate) = preferred_port.checked_add(offset) else {
+            break;
+        };
+        if candidate == 0 {
+            continue;
+        }
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], candidate));
+        if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
+            let actual = listener.local_addr().map(|a| a.port()).unwrap_or(candidate);
+            let reason = format!(
+                "Preferred port {preferred_port} is in use; automatically bound to fallback port {actual}"
+            );
+            return Ok((listener, actual, Some(reason)));
+        }
+    }
+
+    // Last resort: OS-assigned ephemeral loopback port
+    let ephemeral_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    match tokio::net::TcpListener::bind(ephemeral_addr).await {
+        Ok(listener) => {
+            let actual = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+            let reason = format!(
+                "Ports {preferred_port}..{} are all busy; bound to ephemeral port {actual}",
+                preferred_port.saturating_add(30)
+            );
+            Ok((listener, actual, Some(reason)))
+        }
+        Err(e) => Err(format!(
+            "Preferred port {preferred_port} is busy and fallback bind failed: {e}"
+        )),
+    }
+}
+
+fn call_ui_on_main_thread(state: &AppState, method: &str, params_json: &str) {
+    if let Some(ef) = ce_sdk::get_exported()
+        && let Some(get_lua_state) = ef.get_lua_state
+        && let Ok(api) = LuaApi::load_from_process()
+    {
+        let l = unsafe { get_lua_state() };
+        if !l.is_null() {
+            let _ = unsafe { execute_on_lua_state(&api, l, method, params_json) };
+        }
+    }
+    let _ = state;
+}
+
+fn install_ce_ui(rt: &PluginRuntime) {
+    let payload = serde_json::json!({
+        "icons": icons::build_icon_bundle_json(),
+        "status": rt.state.health_snapshot(),
+    });
+    call_ui_on_main_thread(&rt.state, "ui_install", &payload.to_string());
+}
+
+fn sync_ce_ui_on_main_thread(rt: &PluginRuntime) {
+    let payload = serde_json::json!({
+        "status": rt.state.health_snapshot(),
+    });
+    call_ui_on_main_thread(&rt.state, "ui_update", &payload.to_string());
+}
+
+fn uninstall_ce_ui_on_main_thread(rt: &PluginRuntime) {
+    call_ui_on_main_thread(&rt.state, "ui_uninstall", "{}");
+}
+
+fn spawn_ce_ui_watcher(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    let mut shutdown_rx = state.shutdown_tx.subscribe();
+    tokio::spawn(async move {
+        let mut last_key: Option<(bool, u16, Option<u32>, u64, u64)> = None;
+        let mut interval = tokio::time::interval(Duration::from_millis(1200));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    let key = (
+                        state.is_server_running(),
+                        state.active_port(),
+                        state.memory.attached_pid(),
+                        state.request_count.load(Ordering::Relaxed),
+                        state.active_sse_clients.load(Ordering::Relaxed),
+                    );
+                    if last_key.as_ref() != Some(&key) {
+                        last_key = Some(key);
+                        let payload = serde_json::json!({
+                            "status": state.health_snapshot(),
+                        });
+                        let _ = state.lua.call("ui_update", payload, Duration::from_secs(2)).await;
+                    }
+                }
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
 }
 
 fn start_http_server(rt: &PluginRuntime) -> bool {
@@ -83,8 +213,13 @@ fn start_http_server(rt: &PluginRuntime) -> bool {
 
     let state = rt.state.clone();
     let registry = rt.registry.clone();
-    let port = state.configured_port();
+    let (port, auto_fallback) = {
+        let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
+        (cfg.port, cfg.auto_port_fallback)
+    };
     state.reset_shutdown();
+    state.set_last_server_error(None);
+    state.set_port_fallback_reason(None);
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u16, String>>();
 
@@ -94,29 +229,43 @@ fn start_http_server(rt: &PluginRuntime) -> bool {
             .enable_all()
             .build()
         else {
-            let _ = ready_tx.send(Err("Failed to create Tokio runtime".to_string()));
-            log_line("[ERROR] Failed to create Tokio runtime");
+            let msg = "Failed to create Tokio runtime".to_string();
+            state.set_last_server_error(Some(msg.clone()));
+            state.write_discovery_file();
+            let _ = ready_tx.send(Err(msg.clone()));
+            log_line(&format!("[ERROR] {msg}"));
             return;
         };
         tokio_rt.block_on(async move {
-            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-            let listener = match tokio::net::TcpListener::bind(addr).await {
-                Ok(l) => l,
-                Err(e) => {
-                    let msg = format!("Failed to bind {addr}: {e}");
-                    log_line(&format!("[ERROR] {msg}"));
-                    let _ = ready_tx.send(Err(msg));
-                    return;
-                }
-            };
-            let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+            let (listener, actual_port, fallback_reason) =
+                match bind_mcp_listener(port, auto_fallback).await {
+                    Ok(res) => res,
+                    Err(msg) => {
+                        state.set_last_server_error(Some(msg.clone()));
+                        state.write_discovery_file();
+                        log_line(&format!("[ERROR] {msg}"));
+                        let _ = ready_tx.send(Err(msg));
+                        return;
+                    }
+                };
             state.bound_port.store(actual_port, Ordering::Release);
+            state
+                .server_started_at_ms
+                .store(state::now_unix_ms(), Ordering::Release);
+            state.set_port_fallback_reason(fallback_reason.clone());
+            state.set_last_server_error(None);
             *state.server_running.write().unwrap_or_else(|e| e.into_inner()) = true;
+            state.write_discovery_file();
             let _ = ready_tx.send(Ok(actual_port));
+            if let Some(reason) = fallback_reason {
+                log_line(&format!("[WARN] {reason}"));
+            }
             log_line(&format!(
-                "[INFO] MCP server listening on http://127.0.0.1:{actual_port}/mcp"
+                "[INFO] MCP server listening on http://127.0.0.1:{actual_port}/mcp (discovery: {})",
+                state.discovery_path.display()
             ));
             let _pid_watcher = state.spawn_pid_watcher();
+            let _ui_watcher = spawn_ce_ui_watcher(state.clone());
             let app = mcp::http::build_router(state.clone(), registry);
             let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
@@ -125,22 +274,28 @@ fn start_http_server(rt: &PluginRuntime) -> bool {
                 .await;
             state.jobs.cancel_all();
             *state.server_running.write().unwrap_or_else(|e| e.into_inner()) = false;
+            state.write_discovery_file();
             log_line("[INFO] MCP server stopped");
         });
         tokio_rt.shutdown_timeout(Duration::from_secs(1));
     });
 
-    match ready_rx.recv_timeout(Duration::from_secs(2)) {
+    match ready_rx.recv_timeout(Duration::from_secs(3)) {
         Ok(Ok(_bound_port)) => {
             *guard = Some(RunningServer {
                 shutdown_tx: Some(shutdown_tx),
                 thread: Some(handle),
             });
+            drop(guard);
+            sync_ce_ui_on_main_thread(rt);
             true
         }
         Ok(Err(_)) => {
             let _ = handle.join();
             *rt.state.server_running.write().unwrap_or_else(|e| e.into_inner()) = false;
+            rt.state.write_discovery_file();
+            drop(guard);
+            sync_ce_ui_on_main_thread(rt);
             false
         }
         Err(_) => {
@@ -149,6 +304,8 @@ fn start_http_server(rt: &PluginRuntime) -> bool {
                 shutdown_tx: Some(shutdown_tx),
                 thread: Some(handle),
             });
+            drop(guard);
+            sync_ce_ui_on_main_thread(rt);
             true
         }
     }
@@ -174,6 +331,8 @@ fn stop_http_server(rt: &PluginRuntime) {
         }
     }
     *rt.state.server_running.write().unwrap_or_else(|e| e.into_inner()) = false;
+    rt.state.write_discovery_file();
+    sync_ce_ui_on_main_thread(rt);
 }
 
 fn teardown_runtime(rt: &PluginRuntime) {
@@ -197,6 +356,7 @@ fn teardown_runtime(rt: &PluginRuntime) {
         }
     }
     stop_http_server(rt);
+    uninstall_ce_ui_on_main_thread(rt);
     rt.state.lua.shutdown();
     if let Some(ef) = ce_sdk::get_exported()
         && let Some(unregister) = ef.unregister_function
@@ -291,6 +451,24 @@ unsafe extern "system" fn menu_copy_url() {
     }));
 }
 
+unsafe extern "system" fn menu_restart_server() {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(rt) = current_runtime() {
+            stop_http_server(&rt);
+            start_http_server(&rt);
+        }
+    }));
+}
+
+unsafe extern "system" fn menu_open_logs_folder() {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(rt) = current_runtime() {
+            let _ = std::fs::create_dir_all(&rt.state.logs_dir);
+            open_url_in_browser(&rt.state.data_dir.display().to_string());
+        }
+    }));
+}
+
 /// Cheat Engine SDK v6 plugin version export.
 ///
 /// # Safety
@@ -370,10 +548,12 @@ pub unsafe extern "system" fn CEPlugin_InitializePlugin(
 
         let mut menu_ids = Vec::new();
         if let Some(register) = copied.register_function {
-            let items: [(&[u8], unsafe extern "system" fn()); 3] = [
+            let items: [(&[u8], unsafe extern "system" fn()); 5] = [
                 (MENU_START_STOP, menu_toggle_server),
                 (MENU_OPEN_DASHBOARD, menu_open_dashboard),
                 (MENU_COPY_URL, menu_copy_url),
+                (MENU_RESTART_SERVER, menu_restart_server),
+                (MENU_OPEN_LOGS, menu_open_logs_folder),
             ];
             for (label, cb) in items {
                 let mut init = PluginType5Init {
@@ -408,6 +588,7 @@ pub unsafe extern "system" fn CEPlugin_InitializePlugin(
         if auto_start {
             start_http_server(&rt);
         }
+        install_ce_ui(&rt);
 
         log_line("[INFO] Rust-CheatEngine-MCP initialized");
         1
@@ -464,5 +645,24 @@ mod tests {
             .unwrap();
         assert!(name.contains("XoRLiO"));
         assert!(name.contains("https://xorlio.net"));
+    }
+
+    #[tokio::test]
+    async fn test_bind_mcp_listener_falls_back_when_port_is_busy() {
+        let blocker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let busy_port = blocker.local_addr().unwrap().port();
+
+        // With auto_fallback = false, binding the busy port must fail.
+        assert!(bind_mcp_listener(busy_port, false).await.is_err());
+
+        // With auto_fallback = true, binding must transparently pick another free port.
+        let (listener, actual_port, reason) = bind_mcp_listener(busy_port, true)
+            .await
+            .expect("should fall back when preferred port is busy");
+        assert_ne!(actual_port, busy_port);
+        assert!(reason.is_some());
+        assert!(reason.unwrap().contains(&busy_port.to_string()));
+        drop(listener);
+        drop(blocker);
     }
 }

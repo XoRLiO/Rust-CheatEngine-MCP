@@ -421,5 +421,9 @@ mod tests {
         assert!(EMBEDDED_HELPER_LUA.contains("aa_disable_infos"));
         assert!(EMBEDDED_HELPER_LUA.contains("enableWindowsSymbols"));
         assert!(EMBEDDED_HELPER_LUA.contains("enableKernelSymbols"));
+        assert!(EMBEDDED_HELPER_LUA.contains("handlers.ui_install"));
+        assert!(EMBEDDED_HELPER_LUA.contains("handlers.ui_update"));
+        assert!(EMBEDDED_HELPER_LUA.contains("handlers.ui_uninstall"));
+        assert!(EMBEDDED_HELPER_LUA.contains("CeMcpStatusDot"));
     }
 }

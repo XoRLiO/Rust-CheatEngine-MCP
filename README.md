@@ -29,10 +29,18 @@
 1. Build or download `rust_ce_mcp.dll` (`Release\rust_ce_mcp.dll`).
 2. Copy `rust_ce_mcp.dll` into your 64-bit Cheat Engine `plugins\` directory.
 3. Launch 64-bit Cheat Engine (`cheatengine-x86_64.exe`), open **Edit → Settings → Plugins → Add new**, and select `rust_ce_mcp.dll`.
-4. Use the **Plugins** menu:
-   - **MCP: Start / Stop** — Toggle the embedded HTTP/SSE server.
-   - **MCP: Open Dashboard** — Opens the authenticated Web UI at `http://127.0.0.1:8765/ui?token=...`.
-   - **MCP: Copy MCP URL** — Copies the Streamable HTTP endpoint to the clipboard.
+4. Use the **Plugins** menu (decorated with live status indicator and custom icons):
+   - **MCP: Online / Fallback / Stopped** — Live server status header matching the glowing dot indicator placed to the left of Cheat Engine's process label.
+   - **Start / Stop MCP Server** — Toggle the embedded HTTP/SSE server.
+   - **Open Web Dashboard** — Opens the authenticated Web UI at `http://127.0.0.1:<port>/ui?token=...`.
+   - **Copy MCP URL** — Copies the active Streamable HTTP endpoint to the clipboard.
+   - **Restart MCP Server** — Restarts the server and retries the preferred port (default `8765`).
+   - **Open Logs & Config Folder** — Opens `%LOCALAPPDATA%\CE-MCP`.
+
+### Resilient Port Binding & Discovery
+- By default, the plugin tries `127.0.0.1:8765`. If another process or legacy bridge holds that port (`auto_port_fallback: true`), it automatically binds to the next free port (`8766..=8795`, or an ephemeral port), turns the CE status dot **amber**, and logs the fallback reason.
+- Live discovery metadata is written atomically to `%LOCALAPPDATA%\CE-MCP\server.json` (and served unauthenticated on localhost at `GET /health`).
+- Streamable HTTP (`POST /mcp`) is restart-resilient and accepts stale `Mcp-Session-Id` headers seamlessly without returning "No active session".
 
 ---
 

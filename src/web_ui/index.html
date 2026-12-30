@@ -1461,6 +1461,20 @@
             </label>
           </div>
 
+          <div class="field">
+            <span class="field-label">Port resilience</span>
+            <label class="toggle-field" for="chkAutoFallback">
+              <span class="toggle-text">
+                <span>Auto port fallback</span>
+                <span class="keycap">8765+</span>
+              </span>
+              <span class="switch">
+                <input type="checkbox" id="chkAutoFallback" checked onchange="markDirty()">
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </span>
+            </label>
+          </div>
+
           <div class="policy-actions">
             <span class="dirty-note" id="dirtyNote">Unsaved</span>
             <button type="button" class="btn btn-primary" id="btnSave" onclick="saveConfig()">
@@ -1581,6 +1595,8 @@
       document.getElementById('selProfile').value = cfg.profile;
       document.getElementById('selToolset').value = (cfg.toolset && cfg.toolset[0]) || 'all';
       document.getElementById('chkShell').checked = !!cfg.allow_shell;
+      const chkFb = document.getElementById('chkAutoFallback');
+      if (chkFb) chkFb.checked = cfg.auto_port_fallback !== false;
       formDirty = false;
       formInitialized = true;
       document.getElementById('dirtyNote').classList.remove('visible');
@@ -1655,9 +1671,16 @@
         updateConnectionBadge();
         document.getElementById('ver').textContent = 'v' + state.version;
 
-        document.getElementById('serverDot').className = 'dot ' + (state.running ? 'online' : 'offline');
-        document.getElementById('status').textContent = state.running ? 'Running' : 'Stopped';
-        document.getElementById('portMeta').textContent = '127.0.0.1:' + state.port;
+        document.getElementById('serverDot').className = 'dot ' + (state.running ? (state.port_fallback ? 'pending' : 'online') : 'offline');
+        document.getElementById('status').textContent = state.running ? (state.port_fallback ? 'Fallback' : 'Running') : 'Stopped';
+        const portMeta = document.getElementById('portMeta');
+        if (state.port_fallback) {
+          portMeta.textContent = `127.0.0.1:${state.port} (fallback from ${state.configured_port})`;
+          portMeta.title = state.port_fallback_reason || `Port ${state.configured_port} was busy`;
+        } else {
+          portMeta.textContent = '127.0.0.1:' + state.port;
+          portMeta.title = state.discovery_file ? `Discovery: ${state.discovery_file}` : '';
+        }
 
         const pidEl = document.getElementById('pid');
         const archEl = document.getElementById('archBadge');
@@ -1765,10 +1788,12 @@
       const btn = document.getElementById('btnSave');
       btn.disabled = true;
       try {
+        const chkFb = document.getElementById('chkAutoFallback');
         const body = {
           profile: document.getElementById('selProfile').value,
           toolset: [document.getElementById('selToolset').value],
-          allow_shell: document.getElementById('chkShell').checked
+          allow_shell: document.getElementById('chkShell').checked,
+          auto_port_fallback: chkFb ? chkFb.checked : true
         };
         const r = await fetch('/ui/api/config', {
           method: 'POST',

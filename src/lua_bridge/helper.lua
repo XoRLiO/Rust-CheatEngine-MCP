@@ -1853,6 +1853,467 @@ handlers.dotnet_enum_classes = function(params)
     return { success = true, offset = offset, limit = limit, total = #all, returned = #page, classes = page }
 end
 
+-- =============================================================================
+-- Native Cheat Engine UI integration: status dot next to ProcessLabel + styled Plugins menu
+-- =============================================================================
+local ui_state = {
+    installed = false,
+    icons = {},
+    dot = nil,
+    timer = nil,
+    menu_parent = nil,
+    items = {},
+    extras = {},
+    last_dot_key = nil,
+    last_status_running = false,
+}
+
+local function hex_to_bytes_table(hex)
+    if type(hex) ~= "string" or #hex < 2 then return nil end
+    local bytes = {}
+    local n = 1
+    for i = 1, #hex - 1, 2 do
+        bytes[n] = tonumber(hex:sub(i, i + 1), 16) or 0
+        n = n + 1
+    end
+    return bytes
+end
+
+local function load_png_into_picture(pic, hex)
+    if not pic or not hex or not createMemoryStream then return false end
+    local bytes = hex_to_bytes_table(hex)
+    if not bytes or #bytes == 0 then return false end
+    local ok, res = pcall(function()
+        local ms = createMemoryStream()
+        if ms.write then
+            ms.write(bytes, #bytes)
+        elseif ms.writeByte then
+            for i = 1, #bytes do ms.writeByte(bytes[i]) end
+        else
+            ms.destroy()
+            return false
+        end
+        ms.Position = 0
+        if pic.PNG and pic.PNG.loadFromStream then
+            pic.PNG.loadFromStream(ms)
+        else
+            pic.loadFromStream(ms)
+        end
+        ms.destroy()
+        return true
+    end)
+    return ok and res == true
+end
+
+local function draw_fallback_dot_on_image(img, color_rgb)
+    if not img then return end
+    pcall(function()
+        local w = img.Width > 0 and img.Width or 16
+        local h = img.Height > 0 and img.Height or 16
+        local bmp = img.Picture.Bitmap
+        bmp.Width = w
+        bmp.Height = h
+        local c = bmp.Canvas
+        c.Brush.Color = 0xFF00FF -- clFuchsia transparency key
+        c.FillRect(0, 0, w, h)
+        c.Pen.Color = 0x202020
+        c.Brush.Color = color_rgb
+        c.Ellipse(2, 2, w - 2, h - 2)
+        img.Transparent = true
+    end)
+end
+
+local function set_menu_item_icon(item, icon_key)
+    if not item then return end
+    local hex = ui_state.icons[icon_key]
+    if not hex then return end
+    pcall(function()
+        if createPicture then
+            local pic = createPicture()
+            if load_png_into_picture(pic, hex) then
+                if item.Bitmap and pic.Graphic then
+                    item.Bitmap.assign(pic.Graphic)
+                elseif pic.Bitmap then
+                    item.Bitmap.assign(pic.Bitmap)
+                end
+            end
+            pic.destroy()
+        end
+    end)
+end
+
+local function find_menu_item_by_caption(root, target_caption)
+    if not root then return nil, nil end
+    local count = root.Count or 0
+    for i = 0, count - 1 do
+        local child = root.Item[i]
+        if child then
+            local cap = tostring(child.Caption or "")
+            if cap == target_caption then
+                return child, root
+            end
+            local found, parent = find_menu_item_by_caption(child, target_caption)
+            if found then return found, parent end
+        end
+    end
+    return nil, nil
+end
+
+local function find_process_label(mf)
+    if not mf then return nil end
+    local pl = nil
+    pcall(function() pl = mf.ProcessLabel end)
+    if pl then return pl end
+    pcall(function()
+        for i = 0, (mf.ComponentCount or 0) - 1 do
+            local comp = mf.Component[i]
+            if comp and comp.Name == "ProcessLabel" then
+                pl = comp
+                break
+            end
+        end
+    end)
+    return pl
+end
+
+local function position_status_dot()
+    local dot = ui_state.dot
+    if not dot or not getMainForm then return end
+    pcall(function()
+        local mf = getMainForm()
+        local pl = find_process_label(mf)
+        if not pl then return end
+        local parent = pl.Parent or mf
+        if dot.Parent ~= parent then
+            dot.Parent = parent
+        end
+        local caption = tostring(pl.Caption or "")
+        local text_w = 0
+        pcall(function()
+            if caption ~= "" and pl.Canvas and pl.Canvas.getTextWidth then
+                text_w = pl.Canvas.getTextWidth(caption)
+            end
+        end)
+        local pl_left = pl.Left or 0
+        local pl_width = pl.Width or 0
+        local text_left = pl_left
+        local align = pl.Alignment
+        -- Lazarus TAlignment: 0=taLeftJustify, 1=taRightJustify, 2=taCenter
+        local is_center = (align == 2) or (align == "taCenter")
+        local is_right = (align == 1) or (align == "taRightJustify")
+        if text_w > 0 and pl_width > text_w then
+            if is_center then
+                text_left = pl_left + math.floor((pl_width - text_w) / 2)
+            elseif is_right then
+                text_left = pl_left + pl_width - text_w
+            end
+        end
+        local sz = 16
+        local desired_left = text_left - sz - 6
+        if desired_left < 2 then desired_left = 2 end
+        local desired_top = (pl.Top or 0) + math.floor(((pl.Height or sz) - sz) / 2)
+        if dot.Left ~= desired_left then dot.Left = desired_left end
+        if dot.Top ~= desired_top then dot.Top = desired_top end
+        dot.Visible = true
+        if dot.bringToFront then dot.bringToFront() end
+    end)
+end
+
+local function make_extra_menu_item(parent, caption, enabled, on_click)
+    local mi = createMenuItem(parent)
+    mi.Caption = caption
+    mi.Enabled = enabled ~= false
+    if on_click then
+        mi.OnClick = on_click
+    end
+    ui_state.extras[#ui_state.extras + 1] = mi
+    return mi
+end
+
+local function cleanup_ui()
+    if ui_state.timer then
+        pcall(function()
+            ui_state.timer.Enabled = false
+            ui_state.timer.destroy()
+        end)
+        ui_state.timer = nil
+    end
+    if ui_state.dot then
+        pcall(function() ui_state.dot.destroy() end)
+        ui_state.dot = nil
+    end
+    for _, mi in ipairs(ui_state.extras) do
+        pcall(function()
+            if mi.Parent then mi.Parent.delete(mi.Parent.indexOf(mi)) end
+            mi.destroy()
+        end)
+    end
+    ui_state.extras = {}
+    ui_state.items = {}
+    ui_state.menu_parent = nil
+    ui_state.last_dot_key = nil
+    ui_state.installed = false
+end
+
+local function apply_ui_status(status)
+    if not status then return end
+    local running = status.running == true
+    local fallback = status.port_fallback == true
+    local port = tonumber(status.port) or 8765
+    local cfg_port = tonumber(status.configured_port) or port
+    local mcp_url = tostring(status.mcp_url or ("http://127.0.0.1:" .. tostring(port) .. "/mcp"))
+    local proc_name = status.process_name and tostring(status.process_name) or nil
+    local attached_pid = status.attached_pid and tonumber(status.attached_pid) or nil
+    local req_count = tonumber(status.request_count) or 0
+    local sse_clients = tonumber(status.active_sse_clients) or 0
+    local fallback_reason = status.port_fallback_reason and tostring(status.port_fallback_reason) or nil
+    local last_error = status.last_error and tostring(status.last_error) or nil
+
+    ui_state.last_status_running = running
+
+    local dot_key = "dot_red"
+    local fallback_bgr = 0x4444EF -- #EF4444 in Delphi BGR
+    local state_headline = "STOPPED"
+    if running and fallback then
+        dot_key = "dot_amber"
+        fallback_bgr = 0x0B9EF5 -- #F59E0B in Delphi BGR
+        state_headline = "ONLINE (FALLBACK PORT)"
+    elseif running then
+        dot_key = "dot_green"
+        fallback_bgr = 0x5EC522 -- #22C55E in Delphi BGR
+        state_headline = "ONLINE"
+    elseif last_error and last_error ~= "" then
+        dot_key = "dot_red"
+        fallback_bgr = 0x4444EF
+        state_headline = "ERROR"
+    end
+
+    -- Build rich multi-line tooltip for the status dot
+    local lines = { "Rust-CheatEngine-MCP — " .. state_headline }
+    if running then
+        lines[#lines + 1] = "Endpoint: " .. mcp_url
+        if fallback then
+            lines[#lines + 1] = "Port " .. tostring(cfg_port) .. " was busy (used fallback port " .. tostring(port) .. ")"
+            if fallback_reason and fallback_reason ~= "" then
+                lines[#lines + 1] = fallback_reason
+            end
+        end
+        if attached_pid and attached_pid > 0 then
+            local pdesc = proc_name and (proc_name .. " (PID " .. tostring(attached_pid) .. ")") or ("PID " .. tostring(attached_pid))
+            lines[#lines + 1] = "Process: " .. pdesc
+        else
+            lines[#lines + 1] = "Process: None attached"
+        end
+        lines[#lines + 1] = "Requests: " .. tostring(req_count) .. "  |  Active SSE: " .. tostring(sse_clients)
+        lines[#lines + 1] = "Click to open Web Dashboard"
+    else
+        lines[#lines + 1] = "Configured port: " .. tostring(cfg_port)
+        if last_error and last_error ~= "" then
+            lines[#lines + 1] = "Error: " .. last_error
+            lines[#lines + 1] = "Click to retry starting MCP server"
+        else
+            lines[#lines + 1] = "Click to start MCP server"
+        end
+    end
+    local hint = table.concat(lines, "\n")
+
+    if ui_state.dot then
+        pcall(function()
+            if ui_state.last_dot_key ~= dot_key then
+                local hex = ui_state.icons[dot_key]
+                local loaded = false
+                if hex and ui_state.dot.Picture then
+                    loaded = load_png_into_picture(ui_state.dot.Picture, hex)
+                end
+                if loaded then
+                    ui_state.dot.Stretch = true
+                    ui_state.dot.Proportional = true
+                    ui_state.dot.Transparent = false
+                else
+                    draw_fallback_dot_on_image(ui_state.dot, fallback_bgr)
+                end
+                ui_state.last_dot_key = dot_key
+            end
+            ui_state.dot.Hint = hint
+            ui_state.dot.ParentShowHint = false
+            ui_state.dot.ShowHint = true
+            if Application then Application.ShowHint = true end
+        end)
+        position_status_dot()
+    end
+
+    -- Update styled Plugins menu items & icons
+    local it = ui_state.items
+    pcall(function()
+        if it.status_header then
+            if running and fallback then
+                it.status_header.Caption = string.format("MCP: Fallback  (127.0.0.1:%d • %d busy)", port, cfg_port)
+            elseif running then
+                it.status_header.Caption = string.format("MCP: Online  —  127.0.0.1:%d", port)
+            elseif last_error and last_error ~= "" then
+                it.status_header.Caption = string.format("MCP: Error  —  Port %d unavailable", cfg_port)
+            else
+                it.status_header.Caption = string.format("MCP: Stopped  —  Port %d", cfg_port)
+            end
+            it.status_header.Hint = hint
+            set_menu_item_icon(it.status_header, dot_key)
+        end
+        if it.start_stop then
+            if running then
+                it.start_stop.Caption = "Stop MCP Server"
+                set_menu_item_icon(it.start_stop, "stop")
+            else
+                it.start_stop.Caption = "Start MCP Server"
+                set_menu_item_icon(it.start_stop, "play")
+            end
+        end
+        if it.dashboard then
+            it.dashboard.Caption = "Open Web Dashboard"
+            set_menu_item_icon(it.dashboard, "dashboard")
+        end
+        if it.copy_url then
+            it.copy_url.Caption = string.format("Copy MCP URL  (127.0.0.1:%d/mcp)", port)
+            set_menu_item_icon(it.copy_url, "copy")
+        end
+        if it.restart then
+            if fallback or (not running and last_error and last_error ~= "") then
+                it.restart.Caption = string.format("Restart Server  (Retry port %d)", cfg_port)
+            else
+                it.restart.Caption = "Restart MCP Server"
+            end
+            set_menu_item_icon(it.restart, "restart")
+        end
+        if it.open_logs then
+            it.open_logs.Caption = "Open Logs && Config Folder"
+            set_menu_item_icon(it.open_logs, "folder")
+        end
+        if it.about then
+            set_menu_item_icon(it.about, "info")
+        end
+    end)
+end
+
+handlers.ui_install = function(params)
+    cleanup_ui()
+    if type(params) == "table" and type(params.icons) == "table" then
+        ui_state.icons = params.icons
+    end
+    local mf = getMainForm and getMainForm() or nil
+    if not mf then
+        return { success = false, error_code = "INTERNAL_ERROR", error = "MainForm unavailable" }
+    end
+
+    -- 1. Create status indicator circle next to MainForm.ProcessLabel
+    local dot_created = false
+    local pl = find_process_label(mf)
+    if pl and createImage then
+        pcall(function()
+            local parent = pl.Parent or mf
+            local img = createImage(parent)
+            img.Name = "CeMcpStatusDot"
+            img.Width = 16
+            img.Height = 16
+            img.Stretch = true
+            img.Proportional = true
+            img.ParentShowHint = false
+            img.ShowHint = true
+            img.Cursor = -21 -- crHandPoint
+            img.OnClick = function()
+                if ui_state.last_status_running and ui_state.items.dashboard then
+                    pcall(function() ui_state.items.dashboard.doClick() end)
+                elseif ui_state.items.start_stop then
+                    pcall(function() ui_state.items.start_stop.doClick() end)
+                end
+            end
+            ui_state.dot = img
+            dot_created = true
+        end)
+    end
+
+    -- 2. Enhance SDK-registered Plugins menu items with custom icons, status header & separators
+    local menu_styled = false
+    pcall(function()
+        local menu_root = mf.Menu and mf.Menu.Items
+        if not menu_root then return end
+        local mi_start, parent = find_menu_item_by_caption(menu_root, "MCP: Start / Stop")
+        if not mi_start or not parent then return end
+        local mi_dash = find_menu_item_by_caption(parent, "MCP: Open Dashboard")
+        local mi_copy = find_menu_item_by_caption(parent, "MCP: Copy MCP URL")
+        local mi_restart = find_menu_item_by_caption(parent, "MCP: Restart Server")
+        local mi_logs = find_menu_item_by_caption(parent, "MCP: Open Logs Folder")
+
+        ui_state.menu_parent = parent
+        ui_state.items.start_stop = mi_start
+        ui_state.items.dashboard = mi_dash
+        ui_state.items.copy_url = mi_copy
+        ui_state.items.restart = mi_restart
+        ui_state.items.open_logs = mi_logs
+
+        -- Insert header, separators, and about link around our items
+        local idx = parent.indexOf(mi_start)
+        if idx >= 0 then
+            local header = make_extra_menu_item(parent, "MCP: Initializing...", false, nil)
+            local sep1 = make_extra_menu_item(parent, "-", true, nil)
+            parent.insert(idx, header)
+            parent.insert(idx + 1, sep1)
+            ui_state.items.status_header = header
+
+            local sep2_anchor = mi_logs or mi_restart or mi_copy or mi_dash or mi_start
+            local after_idx = parent.indexOf(sep2_anchor)
+            if mi_logs then
+                local sep2 = make_extra_menu_item(parent, "-", true, nil)
+                parent.insert(after_idx, sep2)
+                after_idx = parent.indexOf(mi_logs) + 1
+            else
+                after_idx = after_idx + 1
+            end
+            local about = make_extra_menu_item(parent, "About — XoRLiO (xorlio.net)", true, function()
+                if shellExecute then
+                    pcall(shellExecute, "https://xorlio.net")
+                end
+            end)
+            parent.insert(after_idx, about)
+            ui_state.items.about = about
+            menu_styled = true
+        end
+    end)
+
+    -- 3. Keep status dot glued to ProcessLabel on resize / process attach changes
+    if dot_created and createTimer then
+        pcall(function()
+            local t = createTimer(mf)
+            t.Interval = 750
+            t.OnTimer = function()
+                position_status_dot()
+            end
+            t.Enabled = true
+            ui_state.timer = t
+        end)
+    end
+
+    ui_state.installed = true
+    if type(params) == "table" and type(params.status) == "table" then
+        apply_ui_status(params.status)
+    end
+    return {
+        success = true,
+        dot_created = dot_created,
+        menu_styled = menu_styled,
+    }
+end
+
+handlers.ui_update = function(params)
+    if type(params) == "table" and type(params.status) == "table" then
+        apply_ui_status(params.status)
+    end
+    return { success = true }
+end
+
+handlers.ui_uninstall = function(_params)
+    cleanup_ui()
+    return { success = true }
+end
+
 -- Intercepts blocking CE modal dialogs during automated MCP dispatch so CE's main thread never hangs.
 local function with_no_modal_dialogs(fn)
     local captured = {}

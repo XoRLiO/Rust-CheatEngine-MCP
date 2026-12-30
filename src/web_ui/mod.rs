@@ -44,6 +44,7 @@ struct KbUpdateBody {
 #[derive(Deserialize)]
 struct ConfigPatch {
     port: Option<u16>,
+    auto_port_fallback: Option<bool>,
     auto_start: Option<bool>,
     profile: Option<Profile>,
     toolset: Option<Vec<String>>,
@@ -273,11 +274,29 @@ async fn ui_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
         .load(std::sync::atomic::Ordering::Acquire);
     let saved_log_files = state.list_saved_log_files().len();
     let proc_meta = state.current_process_meta();
+    let fallback_reason = state
+        .port_fallback_reason
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let last_error = state
+        .last_server_error
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     Json(json!({
-        "running": *state.server_running.read().unwrap_or_else(|e| e.into_inner()),
+        "running": state.is_server_running(),
         "port": active_port,
+        "configured_port": state.configured_port(),
+        "port_fallback": state.port_is_fallback(),
+        "port_fallback_reason": fallback_reason,
+        "last_error": last_error,
+        "discovery_file": state.discovery_path.display().to_string(),
+        "request_count": state.request_count.load(std::sync::atomic::Ordering::Relaxed),
+        "active_sse_clients": state.active_sse_clients.load(std::sync::atomic::Ordering::Relaxed),
         "mcp_url": format!("http://127.0.0.1:{active_port}/mcp"),
         "sse_url": format!("http://127.0.0.1:{active_port}/sse"),
+        "health_url": format!("http://127.0.0.1:{active_port}/health"),
         "attached_pid": proc_meta.pid,
         "process_name": proc_meta.process_name,
         "exe_path": proc_meta.exe_path,
@@ -323,6 +342,9 @@ async fn ui_update_config(
         let mut cfg = state.config.write().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = patch.port {
             cfg.port = p;
+        }
+        if let Some(fb) = patch.auto_port_fallback {
+            cfg.auto_port_fallback = fb;
         }
         if let Some(a) = patch.auto_start {
             cfg.auto_start = a;

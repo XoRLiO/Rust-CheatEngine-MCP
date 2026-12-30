@@ -19,6 +19,8 @@ fn default_true() -> bool {
 #[serde(default)]
 pub struct Config {
     pub port: u16,
+    #[serde(default = "default_true")]
+    pub auto_port_fallback: bool,
     pub auto_start: bool,
     pub profile: Profile,
     pub toolset: Vec<String>,
@@ -32,6 +34,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             port: 8765,
+            auto_port_fallback: true,
             auto_start: true,
             profile: Profile::Full,
             toolset: vec!["all".to_string()],
@@ -56,6 +59,10 @@ impl Config {
 
     pub fn default_log_path() -> PathBuf {
         Self::default_config_dir().join("plugin.log")
+    }
+
+    pub fn default_discovery_path() -> PathBuf {
+        Self::default_config_dir().join("server.json")
     }
 
     pub fn load_or_default(path: &Path) -> Self {
@@ -97,6 +104,7 @@ mod tests {
         let cfg = Config::default();
         assert_eq!(cfg.profile, Profile::Full);
         assert!(cfg.allow_shell);
+        assert!(cfg.auto_port_fallback);
         assert_eq!(cfg.port, 8765);
         assert_eq!(cfg.toolset, vec!["all".to_string()]);
 
@@ -105,6 +113,7 @@ mod tests {
 
         let custom = Config {
             port: 9123,
+            auto_port_fallback: false,
             auto_start: false,
             profile: Profile::Analysis,
             toolset: vec!["minimal".to_string(), "unreal".to_string()],

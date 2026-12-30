@@ -1,23 +1,78 @@
-use crate::mcp::{ToolRegistry, handle_jsonrpc_payload};
+use crate::mcp::{MCP_PROTOCOL_VERSION, ToolRegistry, handle_jsonrpc_payload};
 use crate::state::AppState;
 use crate::web_ui::{self, check_host_and_origin, constant_time_eq, wait_for_shutdown};
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::Stream;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
+
+static HDR_SERVER_ID: HeaderName = HeaderName::from_static("x-ce-mcp-server");
+static HDR_PROTOCOL_VER: HeaderName = HeaderName::from_static("mcp-protocol-version");
+static HDR_SESSION_ID: HeaderName = HeaderName::from_static("mcp-session-id");
+
+fn attach_mcp_headers(resp: &mut Response, session_id: Option<&str>) {
+    let hdrs = resp.headers_mut();
+    hdrs.insert(
+        HDR_SERVER_ID.clone(),
+        HeaderValue::from_static("Rust-CheatEngine-MCP"),
+    );
+    hdrs.insert(
+        HDR_PROTOCOL_VER.clone(),
+        HeaderValue::from_static(MCP_PROTOCOL_VERSION),
+    );
+    if let Some(sid) = session_id
+        && let Ok(hv) = HeaderValue::from_str(sid)
+    {
+        hdrs.insert(HDR_SESSION_ID.clone(), hv);
+    }
+}
+
+/// RAII counter tracking live SSE client connections for CE status tooltip / health endpoint.
+struct SseClientGuard<S> {
+    inner: Pin<Box<S>>,
+    counter: Arc<SseCounterHandle>,
+}
+
+struct SseCounterHandle {
+    state: Arc<AppState>,
+    session_cleanup: Option<(String, Arc<Mutex<HashMap<String, mpsc::Sender<String>>>>)>,
+}
+
+impl Drop for SseCounterHandle {
+    fn drop(&mut self) {
+        self.state.active_sse_clients.fetch_sub(1, Ordering::Relaxed);
+        if let Some((sid, sessions)) = &self.session_cleanup {
+            sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(sid);
+        }
+    }
+}
+
+impl<S: Stream<Item = Result<Event, Infallible>>> Stream for SseClientGuard<S> {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let _ = &self.counter;
+        self.inner.as_mut().poll_next(cx)
+    }
+}
 
 #[derive(Clone)]
 pub struct HttpCtx {
@@ -77,28 +132,14 @@ fn check_bearer_auth(state: &AppState, headers: &HeaderMap) -> bool {
     constant_time_eq(provided.as_bytes(), expected.as_bytes())
 }
 
-/// Ensures disconnected Legacy SSE sessions are removed from `sse_sessions` on drop.
-struct SessionCleanupStream<S> {
-    inner: Pin<Box<S>>,
-    session_id: String,
-    sessions: Arc<Mutex<HashMap<String, mpsc::Sender<String>>>>,
-}
 
-impl<S: Stream<Item = Result<Event, Infallible>>> Stream for SessionCleanupStream<S> {
-    type Item = Result<Event, Infallible>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.inner.as_mut().poll_next(cx)
+async fn health_get(State(ctx): State<HttpCtx>, headers: HeaderMap) -> Response {
+    if !check_host_and_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden host/origin").into_response();
     }
-}
-
-impl<S> Drop for SessionCleanupStream<S> {
-    fn drop(&mut self) {
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.session_id);
-    }
+    let mut resp = Json(ctx.state.health_snapshot()).into_response();
+    attach_mcp_headers(&mut resp, None);
+    resp
 }
 
 async fn mcp_post(
@@ -113,6 +154,9 @@ async fn mcp_post(
     if !check_bearer_auth(&ctx.state, &headers) {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
+    ctx.state.record_http_activity();
+    // Streamable HTTP is stateless across restarts: accept any valid or stale session ID
+    // (or mint a fresh one) so agents recover immediately after CE or client restarts.
     let session_id = headers
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
@@ -124,13 +168,13 @@ async fn mcp_post(
     let Some(resp_val) =
         handle_jsonrpc_payload(ctx.state, ctx.registry, payload, toolset_override).await
     else {
-        return StatusCode::ACCEPTED.into_response();
+        let mut resp = StatusCode::ACCEPTED.into_response();
+        attach_mcp_headers(&mut resp, Some(&session_id));
+        return resp;
     };
 
     let mut resp = Json(resp_val).into_response();
-    if let Ok(hv) = HeaderValue::from_str(&session_id) {
-        resp.headers_mut().insert("mcp-session-id", hv);
-    }
+    attach_mcp_headers(&mut resp, Some(&session_id));
     resp
 }
 
@@ -141,6 +185,14 @@ async fn mcp_get_sse(State(ctx): State<HttpCtx>, headers: HeaderMap) -> Response
     if !check_bearer_auth(&ctx.state, &headers) {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
+    let session_id = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| is_valid_session_id(s))
+        .map(String::from)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+
+    ctx.state.active_sse_clients.fetch_add(1, Ordering::Relaxed);
     let rx = ctx.state.mcp_notifications.subscribe();
     let shutdown_rx = ctx.state.shutdown_tx.subscribe();
     let stream = futures_util::StreamExt::take_until(
@@ -150,9 +202,26 @@ async fn mcp_get_sse(State(ctx): State<HttpCtx>, headers: HeaderMap) -> Response
         }),
         wait_for_shutdown(shutdown_rx),
     );
-    Sse::new(stream)
-        .keep_alive(KeepAlive::default())
-        .into_response()
+    let guarded = SseClientGuard {
+        inner: Box::pin(stream),
+        counter: Arc::new(SseCounterHandle {
+            state: ctx.state.clone(),
+            session_cleanup: None,
+        }),
+    };
+    let mut resp = Sse::new(guarded)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("ping"))
+        .into_response();
+    attach_mcp_headers(&mut resp, Some(&session_id));
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    resp
 }
 
 async fn mcp_delete(State(ctx): State<HttpCtx>, headers: HeaderMap) -> Response {
@@ -162,7 +231,9 @@ async fn mcp_delete(State(ctx): State<HttpCtx>, headers: HeaderMap) -> Response 
     if !check_bearer_auth(&ctx.state, &headers) {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
-    StatusCode::NO_CONTENT.into_response()
+    let mut resp = StatusCode::NO_CONTENT.into_response();
+    attach_mcp_headers(&mut resp, None);
+    resp
 }
 
 async fn legacy_sse(State(ctx): State<HttpCtx>, headers: HeaderMap) -> Response {
@@ -178,6 +249,7 @@ async fn legacy_sse(State(ctx): State<HttpCtx>, headers: HeaderMap) -> Response 
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(session_id.clone(), tx);
+    ctx.state.active_sse_clients.fetch_add(1, Ordering::Relaxed);
 
     let endpoint_event = tokio_stream::once(Ok::<Event, Infallible>(
         Event::default()
@@ -196,14 +268,26 @@ async fn legacy_sse(State(ctx): State<HttpCtx>, headers: HeaderMap) -> Response 
         wait_for_shutdown(shutdown_rx),
     );
 
-    let guarded = SessionCleanupStream {
+    let guarded = SseClientGuard {
         inner: Box::pin(combined),
-        session_id,
-        sessions: ctx.sse_sessions.clone(),
+        counter: Arc::new(SseCounterHandle {
+            state: ctx.state.clone(),
+            session_cleanup: Some((session_id.clone(), ctx.sse_sessions.clone())),
+        }),
     };
-    Sse::new(guarded)
-        .keep_alive(KeepAlive::default())
-        .into_response()
+    let mut resp = Sse::new(guarded)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("ping"))
+        .into_response();
+    attach_mcp_headers(&mut resp, Some(&session_id));
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    resp
 }
 
 async fn legacy_messages(
@@ -218,6 +302,7 @@ async fn legacy_messages(
     if !check_bearer_auth(&ctx.state, &headers) {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
+    ctx.state.record_http_activity();
     let tx = {
         let mut sessions = ctx.sse_sessions.lock().unwrap_or_else(|e| e.into_inner());
         match sessions.get(&q.session_id) {
@@ -230,7 +315,18 @@ async fn legacy_messages(
         }
     };
     let Some(tx) = tx else {
-        return (StatusCode::NOT_FOUND, "Unknown SSE sessionId").into_response();
+        let mut resp = (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "Unknown SSE sessionId",
+                "hint": "Reconnect to /sse to obtain a fresh sessionId, or switch client transport to stateless Streamable HTTP at /mcp.",
+                "mcp_url": ctx.state.mcp_url(),
+                "sse_url": ctx.state.sse_url(),
+            })),
+        )
+            .into_response();
+        attach_mcp_headers(&mut resp, None);
+        return resp;
     };
     let toolset_override = parse_toolset_query(q.toolset.as_deref());
     if let Some(resp_val) =
@@ -241,9 +337,13 @@ async fn legacy_messages(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&q.session_id);
-        return (StatusCode::GONE, "SSE session closed").into_response();
+        let mut resp = (StatusCode::GONE, "SSE session closed").into_response();
+        attach_mcp_headers(&mut resp, None);
+        return resp;
     }
-    StatusCode::ACCEPTED.into_response()
+    let mut resp = StatusCode::ACCEPTED.into_response();
+    attach_mcp_headers(&mut resp, Some(&q.session_id));
+    resp
 }
 
 pub fn build_router(state: Arc<AppState>, registry: Arc<ToolRegistry>) -> Router {
@@ -253,6 +353,7 @@ pub fn build_router(state: Arc<AppState>, registry: Arc<ToolRegistry>) -> Router
         sse_sessions: Arc::new(Mutex::new(HashMap::new())),
     };
     let mcp_routes = Router::new()
+        .route("/health", get(health_get))
         .route("/mcp", post(mcp_post).get(mcp_get_sse).delete(mcp_delete))
         .route("/sse", get(legacy_sse))
         .route("/messages", post(legacy_messages))
