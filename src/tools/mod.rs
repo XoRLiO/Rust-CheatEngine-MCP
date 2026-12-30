@@ -8,6 +8,7 @@ pub mod native_re;
 pub mod pe_analysis;
 pub mod scanner;
 pub mod system;
+pub mod unreal;
 
 use crate::mcp::ToolRegistry;
 

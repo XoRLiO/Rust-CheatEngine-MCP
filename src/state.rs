@@ -5,6 +5,7 @@ use crate::journal::PatchJournal;
 use crate::kb::GameKbStore;
 use crate::lua_bridge::LuaExecutor;
 use crate::tools::debug::DebugManager;
+use crate::tools::unreal::UeContext;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -67,6 +68,7 @@ pub struct AppState {
     pub snapshots: Mutex<BTreeMap<String, MemorySnapshot>>,
     pub memscan_busy: AtomicBool,
     pub mono_attached: AtomicBool,
+    pub ue_context: RwLock<Option<Arc<UeContext>>>,
     pub session_token: String,
     pub ui_events: broadcast::Sender<UiEvent>,
     pub mcp_notifications: broadcast::Sender<String>,
@@ -110,6 +112,7 @@ impl AppState {
             snapshots: Mutex::new(BTreeMap::new()),
             memscan_busy: AtomicBool::new(false),
             mono_attached: AtomicBool::new(false),
+            ue_context: RwLock::new(None),
             session_token,
             ui_events,
             mcp_notifications,
@@ -205,6 +208,7 @@ impl AppState {
             let _ = self.debug.clear_tracking_and_cancel_watchdogs();
         }
         self.mono_attached.store(false, Ordering::Release);
+        *self.ue_context.write().unwrap_or_else(|e| e.into_inner()) = None;
 
         let hooks = self
             .pid_change_hooks
