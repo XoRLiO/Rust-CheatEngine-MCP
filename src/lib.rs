@@ -185,6 +185,7 @@ fn build_ui_install_payload(state: &AppState) -> serde_json::Value {
     serde_json::json!({
         "icons": icons::build_icon_bundle_json(),
         "bmp_icons": icons::build_menu_bmp_bundle_json(),
+        "menu_icons": icons::build_menu_png_bundle_json(),
         "status": state.health_snapshot(),
     })
 }

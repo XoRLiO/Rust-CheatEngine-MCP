@@ -1860,7 +1860,9 @@ local ui_state = {
     installed = false,
     icons = {},
     bmp_icons = {},
+    menu_icons = {},
     image_list = nil,
+    owns_image_list = false,
     icon_indices = {},
     dot = nil,
     timer = nil,
@@ -1961,7 +1963,7 @@ local function load_bmp_from_hex(hex, icon_size)
     end
     local bytes = hex_to_bytes_table(hex)
     if not bytes or #bytes < 54 then return nil end
-    local sz = icon_size or 24
+    local sz = icon_size or 16
     local ok, bmp = pcall(function()
         local ms = createMemoryStream()
         ms.write(bytes, #bytes)
@@ -1994,7 +1996,7 @@ local function load_icon_into_image_list(il, icon_key, icon_size)
             end
         end
     end
-    local hex_png = ui_state.icons[icon_key]
+    local hex_png = ui_state.menu_icons[icon_key] or ui_state.icons[icon_key]
     if hex_png and createPicture then
         local ok, idx = pcall(function()
             local pic = createPicture()
@@ -2014,13 +2016,71 @@ end
 
 local function ensure_menu_image_list(parent)
     if ui_state.image_list then return ui_state.image_list end
-    if not parent or not createImageList then return nil end
-    local icon_sz = 24
+    if not parent then return nil end
+    local mf = getMainForm and getMainForm() or nil
+    local keys = { "dot_green", "dot_amber", "dot_red", "play", "stop", "restart", "dashboard", "copy", "test", "folder", "info" }
+
+    -- Primary path: append 16x16 icons into Cheat Engine's native MainForm.Menu.Images (mfImageList)
+    -- and keep parent.SubMenuImages = nil so Windows/Lazarus renders Plugins with the exact same
+    -- native dark-mode border, thin 1px dark separators, and DPI-scaled spacing as Table/File/Edit.
+    local shared_il = nil
+    pcall(function()
+        if mf and mf.Menu and mf.Menu.Images then
+            shared_il = mf.Menu.Images
+        end
+    end)
+    if shared_il then
+        pcall(function() parent.SubMenuImages = nil end)
+        local icon_sz = 16
+        pcall(function()
+            if type(shared_il.Width) == "number" and shared_il.Width > 0 then
+                icon_sz = shared_il.Width
+            end
+        end)
+        local cache = _G.__rce_mcp_shared_il_cache
+        local can_reuse = false
+        if type(cache) == "table" and cache.il == shared_il and type(cache.indices) == "table" then
+            local il_count = 0
+            pcall(function() il_count = shared_il.Count or 0 end)
+            can_reuse = true
+            for _, k in ipairs(keys) do
+                local idx = cache.indices[k]
+                if type(idx) ~= "number" or idx < 0 or idx >= il_count then
+                    can_reuse = false
+                    break
+                end
+            end
+        end
+        ui_state.image_list = shared_il
+        ui_state.owns_image_list = false
+        ui_state.icon_indices = {}
+        if can_reuse then
+            for _, k in ipairs(keys) do
+                ui_state.icon_indices[k] = cache.indices[k]
+            end
+        else
+            for _, k in ipairs(keys) do
+                local idx = load_icon_into_image_list(shared_il, k, icon_sz)
+                if idx >= 0 then
+                    ui_state.icon_indices[k] = idx
+                end
+            end
+            _G.__rce_mcp_shared_il_cache = {
+                il = shared_il,
+                indices = ui_state.icon_indices,
+            }
+        end
+        return shared_il
+    end
+
+    -- Fallback: only if MainForm.Menu.Images is unavailable (non-standard CE build)
+    if not createImageList then return nil end
+    local icon_sz = 16
     local ok, il = pcall(function()
-        local mf = getMainForm and getMainForm() or nil
         local list = createImageList(mf)
         list.Width = icon_sz
         list.Height = icon_sz
+        pcall(function() list.Scaled = true end)
         pcall(function() list.Masked = false end)
         pcall(function() list.ColorDepth = 6 end) -- cd32Bit
         parent.SubMenuImages = list
@@ -2028,8 +2088,8 @@ local function ensure_menu_image_list(parent)
     end)
     if not ok or not il then return nil end
     ui_state.image_list = il
+    ui_state.owns_image_list = true
     ui_state.icon_indices = {}
-    local keys = { "dot_green", "dot_amber", "dot_red", "play", "stop", "restart", "dashboard", "copy", "test", "folder", "info" }
     for _, k in ipairs(keys) do
         local idx = load_icon_into_image_list(il, k, icon_sz)
         if idx >= 0 then
@@ -2041,7 +2101,13 @@ end
 
 local function set_menu_item_icon(item, icon_key)
     if not item then return end
-    -- Prefer SubMenuImages TImageList (native dark-mode-safe menu icons in CE 7.5/7.6/7.7+)
+    local cap = nil
+    pcall(function() cap = item.Caption end)
+    if cap == "-" then
+        pcall(function() item.ImageIndex = -1 end)
+        return
+    end
+    -- Prefer shared MainForm.Menu.Images TImageList (native dark-mode-safe menu icons in CE 7.5/7.6/7.7+)
     local idx = ui_state.icon_indices[icon_key]
     if type(idx) == "number" and idx >= 0 and ui_state.image_list then
         pcall(function() item.ImageIndex = idx end)
@@ -2050,7 +2116,7 @@ local function set_menu_item_icon(item, icon_key)
     -- Fallback: direct 32-bit BMP on TMenuItem.Bitmap
     local hex_bmp = ui_state.bmp_icons[icon_key]
     if hex_bmp then
-        local bmp = load_bmp_from_hex(hex_bmp)
+        local bmp = load_bmp_from_hex(hex_bmp, 16)
         if bmp then
             pcall(function() item.Bitmap.assign(bmp) end)
             pcall(function() bmp.destroy() end)
@@ -2058,7 +2124,7 @@ local function set_menu_item_icon(item, icon_key)
         end
     end
     -- Last resort: PNG stream fallback
-    local hex = ui_state.icons[icon_key]
+    local hex = ui_state.menu_icons[icon_key] or ui_state.icons[icon_key]
     if not hex then return end
     pcall(function()
         if createPicture then
@@ -2185,6 +2251,9 @@ local function make_extra_menu_item(parent, caption, enabled, on_click)
     local mi = createMenuItem(parent)
     mi.Caption = caption
     mi.Enabled = enabled ~= false
+    if caption == "-" then
+        pcall(function() mi.ImageIndex = -1 end)
+    end
     if on_click then
         mi.OnClick = on_click
     end
@@ -2217,17 +2286,20 @@ local function cleanup_ui()
             mi.destroy()
         end)
     end
-    if ui_state.menu_parent and ui_state.image_list then
-        pcall(function()
-            if ui_state.menu_parent.SubMenuImages == ui_state.image_list then
-                ui_state.menu_parent.SubMenuImages = nil
-            end
-        end)
+    if ui_state.owns_image_list then
+        if ui_state.menu_parent and ui_state.image_list then
+            pcall(function()
+                if ui_state.menu_parent.SubMenuImages == ui_state.image_list then
+                    ui_state.menu_parent.SubMenuImages = nil
+                end
+            end)
+        end
+        if ui_state.image_list then
+            pcall(function() ui_state.image_list.destroy() end)
+        end
     end
-    if ui_state.image_list then
-        pcall(function() ui_state.image_list.destroy() end)
-        ui_state.image_list = nil
-    end
+    ui_state.image_list = nil
+    ui_state.owns_image_list = false
     ui_state.icon_indices = {}
     ui_state.extras = {}
     ui_state.items = {}
@@ -2318,7 +2390,7 @@ local function apply_ui_status(status)
                 if not loaded then
                     local hex_bmp = ui_state.bmp_icons[dot_key]
                     if hex_bmp then
-                        local bmp = load_bmp_from_hex(hex_bmp, 24)
+                        local bmp = load_bmp_from_hex(hex_bmp, 16)
                         if bmp then
                             local ok_a = pcall(function() ui_state.dot.Picture.assign(bmp) end)
                             bmp.destroy()
@@ -2351,15 +2423,15 @@ local function apply_ui_status(status)
     pcall(function()
         if it.status_header then
             if running and fallback then
-                it.status_header.Caption = string.format("MCP: Fallback  (127.0.0.1:%d • %d busy)", port, cfg_port)
+                it.status_header.Caption = string.format("MCP: Fallback (127.0.0.1:%d • %d busy)", port, cfg_port)
             elseif running then
-                it.status_header.Caption = string.format("MCP: Online  —  127.0.0.1:%d", port)
+                it.status_header.Caption = string.format("MCP: Online (127.0.0.1:%d)", port)
             elseif last_error and last_error ~= "" then
-                it.status_header.Caption = string.format("MCP: Error  —  Port %d unavailable", cfg_port)
+                it.status_header.Caption = string.format("MCP: Error (Port %d unavailable)", cfg_port)
             elseif not attached_pid or attached_pid == 0 then
-                it.status_header.Caption = "MCP: Standby  —  Attach a process"
+                it.status_header.Caption = "MCP: Standby (Attach a process)"
             else
-                it.status_header.Caption = string.format("MCP: Stopped  —  Port %d", cfg_port)
+                it.status_header.Caption = string.format("MCP: Stopped (Port %d)", cfg_port)
             end
             it.status_header.Hint = hint
             set_menu_item_icon(it.status_header, dot_key)
@@ -2378,12 +2450,12 @@ local function apply_ui_status(status)
             set_menu_item_icon(it.dashboard, "dashboard")
         end
         if it.copy_url then
-            it.copy_url.Caption = string.format("Copy MCP URL  (127.0.0.1:%d/mcp)", port)
+            it.copy_url.Caption = string.format("Copy MCP URL (127.0.0.1:%d/mcp)", port)
             set_menu_item_icon(it.copy_url, "copy")
         end
         if it.restart then
             if fallback or (not running and last_error and last_error ~= "") then
-                it.restart.Caption = string.format("Restart Server  (Retry port %d)", cfg_port)
+                it.restart.Caption = string.format("Restart Server (Retry port %d)", cfg_port)
             else
                 it.restart.Caption = "Restart MCP Server"
             end
@@ -2410,6 +2482,9 @@ handlers.ui_install = function(params)
     end
     if type(params) == "table" and type(params.bmp_icons) == "table" then
         ui_state.bmp_icons = params.bmp_icons
+    end
+    if type(params) == "table" and type(params.menu_icons) == "table" then
+        ui_state.menu_icons = params.menu_icons
     end
     local mf = getMainForm and getMainForm() or nil
     if not mf then

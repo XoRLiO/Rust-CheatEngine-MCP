@@ -1,7 +1,9 @@
-//! Pure-Rust generator for crisp 4x supersampled 24x24 RGBA PNG & 32-bit BGRA BMPV4 icons
-//! embedded inside Cheat Engine's status indicator dot and Plugins menu (zero disk files, zero extra crates).
+//! Pure-Rust generator for crisp 4x supersampled RGBA PNG (24x24 status dot, 16x16 menu)
+//! and 16x16 32-bit BGRA BMPV4 icons embedded inside Cheat Engine's status indicator dot
+//! and native `MainForm.Menu.Images` Plugins menu (zero disk files, zero extra crates).
 
 pub const ICON_SIZE: u32 = 24;
+pub const MENU_ICON_SIZE: u32 = 16;
 
 /// Encodes an RGBA pixel buffer (`width * height * 4` bytes) into a 32-bit BGRA BMP
 /// with a `BITMAPV4HEADER` (alpha masks preserved) for universal Lazarus/Win32 `TBitmap`
@@ -314,8 +316,8 @@ fn shader_restart(u: f32, v: f32) -> [f32; 4] {
     let dist = (dx * dx + dy * dy).sqrt();
     let angle = dy.atan2(dx);
     let in_gap = angle > -0.90 && angle < -0.10;
-    let on_ring = !in_gap && (dist - 0.33).abs() <= 0.075;
-    let on_arrow = sd_triangle(u, v, (0.58, 0.05), (0.89, 0.30), (0.56, 0.36)) <= 0.015;
+    let on_ring = !in_gap && (dist - 0.32).abs() <= 0.075;
+    let on_arrow = sd_triangle(u, v, (0.58, 0.08), (0.87, 0.31), (0.56, 0.37)) <= 0.015;
     if on_ring || on_arrow {
         [fg[0], fg[1], fg[2], 1.0]
     } else {
@@ -390,7 +392,7 @@ fn shader_info(u: f32, v: f32) -> [f32; 4] {
     let stem = sd_segment(u, v, 0.5, 0.46, 0.5, 0.72) <= 0.062;
     if dot || stem {
         [fg[0], fg[1], fg[2], 1.0]
-    } else if (dist - 0.41).abs() <= 0.062 {
+    } else if (dist - 0.39).abs() <= 0.062 {
         [ring[0], ring[1], ring[2], 1.0]
     } else {
         [0.0; 4]
@@ -452,13 +454,34 @@ pub fn build_icon_bundle_json() -> serde_json::Value {
     serde_json::Value::Object(map)
 }
 
-/// Returns a JSON bundle of hex-encoded 24x24 32-bit BGRA BMP icons (for Lazarus `TImageList` / `TMenuItem`).
-pub fn build_menu_bmp_bundle_json() -> serde_json::Value {
+/// Returns a JSON bundle of hex-encoded 16x16 RGBA PNG icons (native `MainForm.Menu.Images` fallback).
+pub fn build_menu_png_bundle_json() -> serde_json::Value {
     let mut map = serde_json::Map::new();
-    for (name, rgba) in all_icon_rgba(ICON_SIZE) {
+    for (name, rgba) in all_icon_rgba(MENU_ICON_SIZE) {
         map.insert(
             name.to_string(),
-            serde_json::Value::String(bytes_to_hex(&encode_bgra_bmp32(ICON_SIZE, ICON_SIZE, &rgba))),
+            serde_json::Value::String(bytes_to_hex(&encode_rgba_png(
+                MENU_ICON_SIZE,
+                MENU_ICON_SIZE,
+                &rgba,
+            ))),
+        );
+    }
+    serde_json::Value::Object(map)
+}
+
+/// Returns a JSON bundle of hex-encoded 16x16 32-bit BGRA BMP icons for Cheat Engine's
+/// native 16x16 DPI-scaled `MainForm.Menu.Images` (`mfImageList`).
+pub fn build_menu_bmp_bundle_json() -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for (name, rgba) in all_icon_rgba(MENU_ICON_SIZE) {
+        map.insert(
+            name.to_string(),
+            serde_json::Value::String(bytes_to_hex(&encode_bgra_bmp32(
+                MENU_ICON_SIZE,
+                MENU_ICON_SIZE,
+                &rgba,
+            ))),
         );
     }
     serde_json::Value::Object(map)
@@ -503,17 +526,30 @@ mod tests {
     }
 
     #[test]
-    fn test_all_embedded_icons_are_valid_24x24_pngs_and_bmp32() {
+    fn test_all_embedded_icons_are_valid_24x24_pngs_and_16x16_menu_assets() {
         for (_name, rgba) in all_icon_rgba(ICON_SIZE) {
             let png = encode_rgba_png(ICON_SIZE, ICON_SIZE, &rgba);
             verify_png(&png, ICON_SIZE, ICON_SIZE);
+        }
+        for (_name, rgba) in all_icon_rgba(MENU_ICON_SIZE) {
+            let png = encode_rgba_png(MENU_ICON_SIZE, MENU_ICON_SIZE, &rgba);
+            verify_png(&png, MENU_ICON_SIZE, MENU_ICON_SIZE);
 
-            let bmp = encode_bgra_bmp32(ICON_SIZE, ICON_SIZE, &rgba);
+            let bmp = encode_bgra_bmp32(MENU_ICON_SIZE, MENU_ICON_SIZE, &rgba);
             assert_eq!(&bmp[0..2], b"BM");
-            assert_eq!(bmp.len(), 14 + 108 + (ICON_SIZE * ICON_SIZE * 4) as usize);
+            assert_eq!(
+                bmp.len(),
+                14 + 108 + (MENU_ICON_SIZE * MENU_ICON_SIZE * 4) as usize
+            );
             assert_eq!(u32::from_le_bytes(bmp[14..18].try_into().unwrap()), 108);
-            assert_eq!(u32::from_le_bytes(bmp[18..22].try_into().unwrap()), ICON_SIZE);
-            assert_eq!(u32::from_le_bytes(bmp[22..26].try_into().unwrap()), ICON_SIZE);
+            assert_eq!(
+                u32::from_le_bytes(bmp[18..22].try_into().unwrap()),
+                MENU_ICON_SIZE
+            );
+            assert_eq!(
+                u32::from_le_bytes(bmp[22..26].try_into().unwrap()),
+                MENU_ICON_SIZE
+            );
             assert_eq!(u16::from_le_bytes(bmp[28..30].try_into().unwrap()), 32);
         }
     }
