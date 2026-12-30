@@ -1,5 +1,6 @@
 pub mod ce_lua_tools;
 pub mod core;
+pub mod debug;
 pub mod disasm;
 pub mod memory;
 pub mod native_re;

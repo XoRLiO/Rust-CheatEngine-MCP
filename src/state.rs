@@ -4,6 +4,7 @@ use crate::jobs::JobManager;
 use crate::journal::PatchJournal;
 use crate::kb::GameKbStore;
 use crate::lua_bridge::LuaExecutor;
+use crate::tools::debug::DebugManager;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -62,6 +63,7 @@ pub struct AppState {
     pub jobs: Arc<JobManager>,
     pub journal: Arc<PatchJournal>,
     pub kb: Arc<GameKbStore>,
+    pub debug: Arc<DebugManager>,
     pub snapshots: Mutex<BTreeMap<String, MemorySnapshot>>,
     pub memscan_busy: AtomicBool,
     pub session_token: String,
@@ -103,6 +105,7 @@ impl AppState {
             jobs: JobManager::new(),
             journal: PatchJournal::load_or_create(journal_path),
             kb: GameKbStore::new(games_dir),
+            debug: DebugManager::new(),
             snapshots: Mutex::new(BTreeMap::new()),
             memscan_busy: AtomicBool::new(false),
             session_token,
@@ -197,6 +200,7 @@ impl AppState {
 
         if let Some(old_pid) = old {
             self.jobs.cancel_all_for_pid(old_pid);
+            let _ = self.debug.clear_tracking_and_cancel_watchdogs();
         }
 
         let hooks = self

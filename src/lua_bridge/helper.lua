@@ -864,6 +864,151 @@ handlers.dbvm_stop_watch = function(params)
     return { success = true, watch_id = params.watch_id }
 end
 
+-- Safe Debugger & Trace-Mode Breakpoint Handlers
+local bp_hits = {}
+local bp_halted = false
+
+local function capture_regs()
+    return {
+        RIP = to_hex(RIP or EIP),
+        RSP = to_hex(RSP or ESP),
+        RBP = to_hex(RBP or EBP),
+        RAX = to_hex(RAX or EAX),
+        RBX = to_hex(RBX or EBX),
+        RCX = to_hex(RCX or ECX),
+        RDX = to_hex(RDX or EDX),
+        RSI = to_hex(RSI or ESI),
+        RDI = to_hex(RDI or EDI),
+        R8  = R8 and to_hex(R8) or nil,
+        R9  = R9 and to_hex(R9) or nil,
+        R10 = R10 and to_hex(R10) or nil,
+        R11 = R11 and to_hex(R11) or nil,
+    }
+end
+
+handlers.debug_process = function(params)
+    if not debugProcess then return { success = false, error_code = "INTERNAL_ERROR", error = "debugProcess unavailable" } end
+    local iface = params and params.interface
+    if iface ~= nil then debugProcess(tonumber(iface)) else debugProcess() end
+    return { success = true, debugging = debug_isDebugging and debug_isDebugging() or true }
+end
+
+handlers.debug_detach = function(_params)
+    bp_halted = false
+    if debug_isDebugging and debug_isDebugging() then
+        pcall(function()
+            if debug_getBreakpointList then
+                for _, a in ipairs(debug_getBreakpointList() or {}) do
+                    pcall(debug_removeBreakpoint, a)
+                end
+            end
+        end)
+        pcall(function() if debug_continueFromBreakpoint then debug_continueFromBreakpoint(co_run or 0) end end)
+    end
+    return { success = true }
+end
+
+handlers.debug_setBreakpoint = function(params)
+    if not debug_setBreakpoint then
+        return { success = false, error_code = "INTERNAL_ERROR", error = "debug_setBreakpoint unavailable" }
+    end
+    local addr = parse_addr(params.address)
+    if not addr then return { success = false, error_code = "INVALID_ADDRESS", error = "Invalid breakpoint address" } end
+    local size = tonumber(params.size) or 1
+    local trig_s = tostring(params.trigger or "execute"):lower()
+    local trig = (trig_s == "write" and bptWrite) or (trig_s == "access" and bptAccess) or bptExecute or 0
+    local meth_s = tostring(params.method or "hardware"):lower()
+    local meth = (meth_s == "software" and bpmInt3) or (meth_s == "pageexception" and bpmException) or bpmDebugRegister or 1
+    local mode = tostring(params.mode or "trace"):lower()
+    local key = to_hex(addr)
+    bp_hits[key] = bp_hits[key] or {}
+
+    local cb = function()
+        if mode == "trace" then
+            -- Trace mode MUST ALWAYS return 1 (continue) even if logging fails
+            pcall(function()
+                local list = bp_hits[key]
+                if #list < 512 then
+                    list[#list + 1] = {
+                        rip = to_hex(RIP or EIP),
+                        regs = capture_regs(),
+                    }
+                end
+            end)
+            return 1
+        else
+            bp_halted = true
+            return 0
+        end
+    end
+    debug_setBreakpoint(addr, size, trig, meth, cb)
+    return { success = true, address = key, mode = mode }
+end
+
+handlers.debug_removeBreakpoint = function(params)
+    if not debug_removeBreakpoint then
+        return { success = false, error_code = "INTERNAL_ERROR", error = "debug_removeBreakpoint unavailable" }
+    end
+    local addr = parse_addr(params.address)
+    if not addr then return { success = false, error_code = "INVALID_ADDRESS", error = "Invalid address" } end
+    debug_removeBreakpoint(addr)
+    return { success = true, address = to_hex(addr) }
+end
+
+handlers.debug_getBreakpointHits = function(params)
+    local key = params.address and to_hex(parse_addr(params.address)) or nil
+    if key then
+        local hits = bp_hits[key] or {}
+        if params.clear then bp_hits[key] = {} end
+        return { success = true, address = key, count = #hits, hits = hits }
+    end
+    local out = {}
+    for k, v in pairs(bp_hits) do
+        out[k] = { count = #v, hits = v }
+        if params.clear then bp_hits[k] = {} end
+    end
+    return { success = true, breakpoints = out }
+end
+
+handlers.debug_getHaltedState = function(_params)
+    local broken = (debug_isBroken and debug_isBroken()) or bp_halted
+    return { success = true, halted = broken == true, rip = broken and to_hex(RIP or EIP) or nil }
+end
+
+handlers.debug_continue = function(params)
+    bp_halted = false
+    if not debug_continueFromBreakpoint then
+        return { success = true, continued = false, note = "debug_continueFromBreakpoint unavailable" }
+    end
+    local opt_s = tostring((params and params.option) or "run"):lower()
+    local opt = (opt_s == "step_into" and co_stepinto)
+        or (opt_s == "step_over" and co_stepover)
+        or (opt_s == "step_out" and co_runtill)
+        or co_run or 0
+    pcall(debug_continueFromBreakpoint, opt)
+    return { success = true, option = opt_s }
+end
+
+handlers.debug_getContext = function(_params)
+    if debug_getContext then pcall(debug_getContext) end
+    return { success = true, registers = capture_regs() }
+end
+
+handlers.debug_setContext = function(params)
+    local regs = params and params.registers
+    if type(regs) ~= "table" then
+        return { success = false, error_code = "INVALID_PARAMS", error = "Missing 'registers' object" }
+    end
+    for k, v in pairs(regs) do
+        local num = parse_addr(v)
+        if num ~= nil then
+            _G[tostring(k):upper()] = num
+        end
+    end
+    if debug_setContext then pcall(debug_setContext) end
+    return { success = true }
+end
+
 function M.dispatch(method, params_json)
     local err_handler = (debug and debug.traceback) or tostring
     local ok, result = xpcall(function()

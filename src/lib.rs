@@ -178,6 +178,24 @@ fn stop_http_server(rt: &PluginRuntime) {
 
 fn teardown_runtime(rt: &PluginRuntime) {
     rt.state.jobs.cancel_all();
+    // Clean up any active MCP breakpoints and resume halted target BEFORE stopping Lua/server.
+    let (bp_addrs, should_continue) = rt.state.debug.clear_tracking_and_cancel_watchdogs();
+    if (!bp_addrs.is_empty() || should_continue)
+        && let Some(ef) = ce_sdk::get_exported()
+        && let Some(get_lua_state) = ef.get_lua_state
+        && let Ok(api) = LuaApi::load_from_process()
+    {
+        let l = unsafe { get_lua_state() };
+        for addr in bp_addrs {
+            let p = format!(r#"{{"address":"0x{addr:X}"}}"#);
+            let _ = unsafe { execute_on_lua_state(&api, l, "debug_removeBreakpoint", &p) };
+        }
+        if should_continue {
+            let _ = unsafe {
+                execute_on_lua_state(&api, l, "debug_continue", r#"{"option":"run"}"#)
+            };
+        }
+    }
     stop_http_server(rt);
     rt.state.lua.shutdown();
     if let Some(ef) = ce_sdk::get_exported()
