@@ -2,6 +2,7 @@ use crate::ce_sdk::memory_backend::MemoryBackend;
 use crate::config::Config;
 use crate::jobs::JobManager;
 use crate::journal::PatchJournal;
+use crate::kb::GameKbStore;
 use crate::lua_bridge::LuaExecutor;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -48,6 +49,7 @@ pub struct AppState {
     pub lua: Arc<dyn LuaExecutor>,
     pub jobs: Arc<JobManager>,
     pub journal: Arc<PatchJournal>,
+    pub kb: Arc<GameKbStore>,
     pub session_token: String,
     pub ui_events: broadcast::Sender<UiEvent>,
     pub mcp_notifications: broadcast::Sender<String>,
@@ -71,6 +73,7 @@ impl AppState {
             .map(PathBuf::from)
             .unwrap_or_else(Config::default_config_dir);
         let journal_path = data_dir.join("patch_journal.jsonl");
+        let games_dir = data_dir.join("games");
         let (ui_events, _) = broadcast::channel(256);
         let (mcp_notifications, _) = broadcast::channel(64);
         let (shutdown_tx, _) = watch::channel(false);
@@ -85,6 +88,7 @@ impl AppState {
             lua,
             jobs: JobManager::new(),
             journal: PatchJournal::load_or_create(journal_path),
+            kb: GameKbStore::new(games_dir),
             session_token,
             ui_events,
             mcp_notifications,

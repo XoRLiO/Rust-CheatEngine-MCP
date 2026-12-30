@@ -3,6 +3,7 @@ pub mod config;
 pub mod error;
 pub mod jobs;
 pub mod journal;
+pub mod kb;
 pub mod lua_bridge;
 pub mod mcp;
 pub mod policy;

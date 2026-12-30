@@ -22,6 +22,19 @@ struct UiQuery {
     token: Option<String>,
 }
 
+#[derive(Deserialize, Default)]
+struct KbQuery {
+    game_id: Option<String>,
+    format: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct KbUpdateBody {
+    game_id: Option<String>,
+    note: Option<crate::kb::KbNote>,
+    data: Option<crate::kb::GameKbData>,
+}
+
 #[derive(Deserialize)]
 struct ConfigPatch {
     port: Option<u16>,
@@ -336,6 +349,65 @@ async fn ui_events(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
         .into_response()
 }
 
+async fn ui_kb_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<KbQuery>,
+) -> Response {
+    if !check_host_and_origin(&headers) || !has_valid_session_cookie(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let active = q
+        .game_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| state.kb.active_game_id(state.memory.as_ref()));
+    let games = state.kb.list_games();
+    if q.format.as_deref() == Some("markdown") {
+        return match state.kb.export_markdown(&active) {
+            Ok(md) => Json(json!({ "game_id": active, "markdown": md })).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(e.to_json_value())).into_response(),
+        };
+    }
+    match state.kb.load_game(&active) {
+        Ok(data) => Json(json!({
+            "active_game_id": active,
+            "games": games,
+            "kb": data,
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(e.to_json_value())).into_response(),
+    }
+}
+
+async fn ui_kb_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<KbUpdateBody>,
+) -> Response {
+    if !check_state_changing_headers(&headers) || !has_valid_session_cookie(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let game_id = body
+        .game_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| state.kb.active_game_id(state.memory.as_ref()));
+
+    if let Some(mut full) = body.data {
+        full.game_id = crate::kb::sanitize_game_id(&game_id);
+        return match state.kb.save_game(&full) {
+            Ok(()) => Json(json!({ "success": true, "kb": full })).into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, Json(e.to_json_value())).into_response(),
+        };
+    }
+    if let Some(note) = body.note {
+        return match state.kb.save_note(&game_id, note) {
+            Ok(saved) => Json(json!({ "success": true, "note": saved })).into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, Json(e.to_json_value())).into_response(),
+        };
+    }
+    (StatusCode::BAD_REQUEST, "Provide 'note' or 'data'").into_response()
+}
+
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/ui", get(ui_index))
@@ -343,6 +415,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/ui/api/status", get(ui_status))
         .route("/ui/api/config", get(ui_get_config).post(ui_update_config))
         .route("/ui/api/logs", get(ui_logs))
+        .route("/ui/api/kb", get(ui_kb_get).post(ui_kb_post))
         .route("/ui/events", get(ui_events))
 }
 
