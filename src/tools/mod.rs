@@ -3,6 +3,7 @@ pub mod core;
 pub mod debug;
 pub mod disasm;
 pub mod memory;
+pub mod mono;
 pub mod native_re;
 pub mod pe_analysis;
 pub mod scanner;

@@ -66,6 +66,7 @@ pub struct AppState {
     pub debug: Arc<DebugManager>,
     pub snapshots: Mutex<BTreeMap<String, MemorySnapshot>>,
     pub memscan_busy: AtomicBool,
+    pub mono_attached: AtomicBool,
     pub session_token: String,
     pub ui_events: broadcast::Sender<UiEvent>,
     pub mcp_notifications: broadcast::Sender<String>,
@@ -108,6 +109,7 @@ impl AppState {
             debug: DebugManager::new(),
             snapshots: Mutex::new(BTreeMap::new()),
             memscan_busy: AtomicBool::new(false),
+            mono_attached: AtomicBool::new(false),
             session_token,
             ui_events,
             mcp_notifications,
@@ -202,6 +204,7 @@ impl AppState {
             self.jobs.cancel_all_for_pid(old_pid);
             let _ = self.debug.clear_tracking_and_cancel_watchdogs();
         }
+        self.mono_attached.store(false, Ordering::Release);
 
         let hooks = self
             .pid_change_hooks

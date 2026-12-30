@@ -1009,6 +1009,434 @@ handlers.debug_setContext = function(params)
     return { success = true }
 end
 
+-- Mono / Unity / .NET Introspection Handlers
+local function mono_active()
+    if mono_isValid then
+        local ok, v = pcall(mono_isValid)
+        return ok and v == true
+    end
+    return false
+end
+
+local function resolve_mono_class(params)
+    if params.class_handle then
+        return parse_addr(params.class_handle)
+    end
+    if mono_findClass then
+        return mono_findClass(tostring(params.namespace or ""), tostring(params.class_name or ""))
+    end
+    return nil
+end
+
+handlers.mono_status = function(_params)
+    local valid = mono_active()
+    local domains = {}
+    if valid and mono_enumDomains then
+        local ok, ds = pcall(mono_enumDomains)
+        if ok and type(ds) == "table" then
+            for _, d in ipairs(ds) do domains[#domains + 1] = to_hex(d) end
+        end
+    end
+    local is_il2cpp = false
+    if valid and mono_isil2cpp then
+        local ok, v = pcall(mono_isil2cpp)
+        if ok then is_il2cpp = v == true end
+    end
+    local ver = nil
+    if valid and mono_getMonoDatacollectorDLLVersion then
+        local ok, v = pcall(mono_getMonoDatacollectorDLLVersion)
+        if ok then ver = v end
+    end
+    return {
+        success = true,
+        attached = valid,
+        mono_valid = valid,
+        il2cpp = is_il2cpp,
+        collector_version = ver,
+        domains = domains,
+        unityscript_available = type(unity) == "table",
+    }
+end
+
+handlers.mono_attach = function(params)
+    if not LaunchMonoDataCollector then
+        return { success = false, error_code = "INTERNAL_ERROR", error = "monoscript.lua (LaunchMonoDataCollector) not loaded in CE" }
+    end
+    if mono_active() then
+        return handlers.mono_status({})
+    end
+    if not (params and params.force) and enumModules then
+        local mods = enumModules() or {}
+        local found = false
+        for _, m in ipairs(mods) do
+            local n = tostring(m.Name or ""):lower()
+            if n == "gameassembly.dll" or n == "mono.dll" or n:find("mono%-2%.0") then
+                found = true
+                break
+            end
+        end
+        if not found then
+            return {
+                success = false,
+                error_code = "MONO_NOT_ATTACHED",
+                error = "Target process does not appear to load Mono or IL2CPP modules",
+                hint = "Pass force=true if the game uses a renamed Mono/IL2CPP runtime",
+            }
+        end
+    end
+    local ok, res = pcall(LaunchMonoDataCollector)
+    if not ok or res == 0 then
+        return {
+            success = false,
+            error_code = "MONO_NOT_ATTACHED",
+            error = "LaunchMonoDataCollector failed: " .. tostring(res),
+        }
+    end
+    return handlers.mono_status({})
+end
+
+handlers.mono_enum_domains = function(_params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local ds = (mono_enumDomains and mono_enumDomains()) or {}
+    local out = {}
+    for _, d in ipairs(ds) do out[#out + 1] = to_hex(d) end
+    return { success = true, count = #out, domains = out }
+end
+
+handlers.mono_enum_assemblies = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local filter = params.filter and tostring(params.filter):lower() or nil
+    local offset = math.max(0, tonumber(params.offset) or 0)
+    local limit = math.min(500, math.max(1, tonumber(params.limit) or 100))
+    local asms = (mono_enumAssemblies and mono_enumAssemblies()) or {}
+    local all = {}
+    for _, a in ipairs(asms) do
+        local img = mono_getImageFromAssembly and mono_getImageFromAssembly(a)
+        local name = (img and mono_image_get_name and mono_image_get_name(img)) or ""
+        if not filter or name:lower():find(filter, 1, true) then
+            all[#all + 1] = { assembly = to_hex(a), image = to_hex(img), name = name }
+        end
+    end
+    local page = {}
+    for i = offset + 1, math.min(#all, offset + limit) do page[#page + 1] = all[i] end
+    return { success = true, offset = offset, limit = limit, total = #all, returned = #page, assemblies = page }
+end
+
+handlers.mono_enum_classes = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local filter = params.filter and tostring(params.filter):lower() or nil
+    local want_asm = params.assembly and tostring(params.assembly):lower() or nil
+    local offset = math.max(0, tonumber(params.offset) or 0)
+    local limit = math.min(500, math.max(1, tonumber(params.limit) or 100))
+    local asms = (mono_enumAssemblies and mono_enumAssemblies()) or {}
+    local all = {}
+    for _, a in ipairs(asms) do
+        local img = mono_getImageFromAssembly and mono_getImageFromAssembly(a)
+        local img_name = (img and mono_image_get_name and mono_image_get_name(img)) or ""
+        if not want_asm or img_name:lower():find(want_asm, 1, true) then
+            local classes = (img and mono_image_enumClasses and mono_image_enumClasses(img)) or {}
+            for _, c in ipairs(classes) do
+                local cname = tostring(c.classname or "")
+                local ns = tostring(c.namespace or "")
+                if not filter or cname:lower():find(filter, 1, true) or ns:lower():find(filter, 1, true) then
+                    all[#all + 1] = {
+                        class_handle = to_hex(c.class),
+                        namespace = ns,
+                        class_name = cname,
+                        assembly = img_name,
+                    }
+                end
+            end
+        end
+    end
+    local page = {}
+    for i = offset + 1, math.min(#all, offset + limit) do page[#page + 1] = all[i] end
+    return { success = true, offset = offset, limit = limit, total = #all, returned = #page, classes = page }
+end
+
+handlers.mono_find_class = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local cls = resolve_mono_class(params)
+    if not cls or cls == 0 then
+        return { success = false, error_code = "NOT_FOUND", error = "Mono class not found" }
+    end
+    return {
+        success = true,
+        class_handle = to_hex(cls),
+        namespace = mono_class_getNamespace and mono_class_getNamespace(cls) or params.namespace,
+        class_name = mono_class_getName and mono_class_getName(cls) or params.class_name,
+    }
+end
+
+handlers.mono_get_class_fields = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local cls = resolve_mono_class(params)
+    if not cls or cls == 0 then return { success = false, error_code = "NOT_FOUND", error = "Class not found" } end
+    local raw = (mono_class_enumFields and mono_class_enumFields(cls, true)) or {}
+    local fields = {}
+    for _, f in ipairs(raw) do
+        fields[#fields + 1] = {
+            name = f.name,
+            type_name = f.typename,
+            monotype = f.monotype,
+            offset = f.offset,
+            offset_hex = to_hex(f.offset),
+            is_static = f.isStatic == true,
+            is_const = f.isConst == true,
+        }
+    end
+    return { success = true, class_handle = to_hex(cls), count = #fields, fields = fields }
+end
+
+handlers.mono_get_class_methods = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local cls = resolve_mono_class(params)
+    if not cls or cls == 0 then return { success = false, error_code = "NOT_FOUND", error = "Class not found" } end
+    local raw = (mono_class_enumMethods and mono_class_enumMethods(cls)) or {}
+    local methods = {}
+    for _, m in ipairs(raw) do
+        local sig = mono_method_getSignature and select(1, pcall(mono_method_getSignature, m.method)) and mono_method_getSignature(m.method) or nil
+        methods[#methods + 1] = {
+            name = m.name,
+            method_handle = to_hex(m.method),
+            signature = sig,
+        }
+    end
+    return { success = true, class_handle = to_hex(cls), count = #methods, methods = methods }
+end
+
+handlers.mono_compile_method = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local mh = parse_addr(params.method_handle)
+    if not mh and mono_findMethod then
+        mh = mono_findMethod(tostring(params.namespace or ""), tostring(params.class_name or ""), tostring(params.method_name or ""))
+    end
+    if not mh or mh == 0 then return { success = false, error_code = "NOT_FOUND", error = "Method not found" } end
+    local addr = mono_compile_method and mono_compile_method(mh)
+    if not addr or addr == 0 then return { success = false, error_code = "LUA_ERROR", error = "mono_compile_method returned 0" } end
+    return { success = true, method_handle = to_hex(mh), address = to_hex(addr) }
+end
+
+handlers.mono_find_method = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local mh = mono_findMethod and mono_findMethod(tostring(params.namespace or ""), tostring(params.class_name or ""), tostring(params.method_name or ""))
+    if not mh or mh == 0 then return { success = false, error_code = "NOT_FOUND", error = "Method not found" } end
+    return { success = true, method_handle = to_hex(mh), class_name = params.class_name, method_name = params.method_name }
+end
+
+handlers.mono_get_object_class = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local addr = parse_addr(params.address)
+    if not addr then return { success = false, error_code = "INVALID_ADDRESS", error = "Invalid object address" } end
+    local cls, name = mono_object_getClass(addr)
+    if not cls then return { success = false, error_code = "NOT_FOUND", error = "Unable to resolve Mono class for object" } end
+    return { success = true, address = to_hex(addr), class_handle = to_hex(cls), class_name = name }
+end
+
+handlers.mono_dissect_object = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local addr = parse_addr(params.address)
+    if not addr then return { success = false, error_code = "INVALID_ADDRESS", error = "Invalid object address" } end
+    local cls, cname = mono_object_getClass(addr)
+    if not cls then return { success = false, error_code = "NOT_FOUND", error = "Unable to resolve object class" } end
+    local raw = (mono_class_enumFields and mono_class_enumFields(cls, true)) or {}
+    local fields = {}
+    for _, f in ipairs(raw) do
+        if not f.isStatic and type(f.offset) == "number" then
+            local faddr = addr + f.offset
+            local val = nil
+            local tn = tostring(f.typename or ""):lower()
+            if tn:find("single") or tn == "float" then val = readFloat and readFloat(faddr)
+            elseif tn:find("double") then val = readDouble and readDouble(faddr)
+            elseif tn:find("boolean") or tn == "bool" then val = readBytes and (readBytes(faddr, 1) ~= 0)
+            elseif tn:find("int32") or tn == "int" then val = readInteger and readInteger(faddr)
+            elseif tn:find("int64") then val = readQword and readQword(faddr)
+            else val = readPointer and to_hex(readPointer(faddr)) end
+            fields[#fields + 1] = { name = f.name, type_name = f.typename, offset = to_hex(f.offset), value = val }
+        end
+    end
+    return { success = true, address = to_hex(addr), class_name = cname, fields = fields }
+end
+
+handlers.mono_get_static_field = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local cls = resolve_mono_class(params)
+    if not cls or cls == 0 then return { success = false, error_code = "NOT_FOUND", error = "Class not found" } end
+    local ds = mono_enumDomains and mono_enumDomains() or {}
+    local base = ds[1] and mono_class_getStaticFieldAddress and mono_class_getStaticFieldAddress(ds[1], cls)
+    if not base or base == 0 then return { success = false, error_code = "NOT_FOUND", error = "Static field storage unavailable" } end
+    local fields = mono_class_enumFields and mono_class_enumFields(cls, true) or {}
+    for _, f in ipairs(fields) do
+        if f.isStatic and f.name == params.field_name then
+            local faddr = base + (f.offset or 0)
+            return {
+                success = true,
+                field_name = f.name,
+                type_name = f.typename,
+                address = to_hex(faddr),
+                value_qword = readQword and readQword(faddr),
+                value_i32 = readInteger and readInteger(faddr),
+                value_f32 = readFloat and readFloat(faddr),
+            }
+        end
+    end
+    return { success = false, error_code = "NOT_FOUND", error = "Static field not found: " .. tostring(params.field_name) }
+end
+
+handlers.mono_set_static_field = function(params)
+    local cur = handlers.mono_get_static_field(params)
+    if not cur.success then return cur end
+    local addr = parse_addr(cur.address)
+    local ty = tostring(params.value_type or cur.type_name or "i32"):lower()
+    if ty:find("float") or ty:find("single") or ty == "f32" then writeFloat(addr, tonumber(params.value))
+    elseif ty:find("double") or ty == "f64" then writeDouble(addr, tonumber(params.value))
+    elseif ty:find("64") or ty == "u64" or ty == "i64" then writeQword(addr, tonumber(params.value))
+    else writeInteger(addr, tonumber(params.value)) end
+    return { success = true, address = cur.address, field_name = params.field_name, value = params.value }
+end
+
+handlers.mono_invoke_method = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local mh = parse_addr(params.method_handle)
+    if not mh and mono_findMethod then
+        mh = mono_findMethod(tostring(params.namespace or ""), tostring(params.class_name or ""), tostring(params.method_name or ""))
+    end
+    if not mh or mh == 0 then return { success = false, error_code = "NOT_FOUND", error = "Method not found" } end
+    local ds = mono_enumDomains and mono_enumDomains() or {}
+    local inst = parse_addr(params.instance) or 0
+    local ret = mono_invoke_method(ds[1] or 0, mh, inst, params.args or {})
+    return { success = true, method_handle = to_hex(mh), result = ret, result_hex = to_hex(ret) }
+end
+
+handlers.mono_export_class_to_ce_structure = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local full_name = (params.namespace and params.namespace ~= "") and (params.namespace .. "." .. params.class_name) or params.class_name
+    if mono_createStructureFromName then
+        local st = mono_createStructureFromName(full_name)
+        if st then
+            return { success = true, structure_name = st.Name, count = st.Count or 0 }
+        end
+    end
+    return { success = false, error_code = "NOT_FOUND", error = "Failed to export Mono class to CE structure: " .. tostring(full_name) }
+end
+
+handlers.unity_find_gameobjects = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local limit = math.min(500, math.max(1, tonumber(params.limit) or 100))
+    local filter = params.filter and tostring(params.filter):lower() or nil
+    if type(unity) == "table" and unity.findObjectsOfType then
+        local cls_name = tostring(params.class_name or "UnityEngine.GameObject")
+        local ok, objs = pcall(unity.findObjectsOfType, cls_name, params.include_inactive == true)
+        if ok and type(objs) == "table" then
+            local out = {}
+            for _, o in ipairs(objs) do
+                local name = (unity.getName and select(2, pcall(unity.getName, o))) or ""
+                if not filter or tostring(name):lower():find(filter, 1, true) then
+                    out[#out + 1] = { address = to_hex(o), name = name }
+                    if #out >= limit then break end
+                end
+            end
+            return { success = true, unityscript_available = true, count = #out, objects = out }
+        end
+    end
+    -- Safe read-only fallback when unityscript.lua is absent (no foreign-thread Unity API calls)
+    local cls_res = handlers.mono_enum_classes({ assembly = "Assembly-CSharp", filter = params.filter, limit = limit })
+    return {
+        success = true,
+        unityscript_available = false,
+        fallback = "mono_readonly",
+        count = cls_res.returned or 0,
+        objects = cls_res.classes or {},
+    }
+end
+
+handlers.unity_get_components = function(params)
+    if not mono_active() then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = "Mono not attached", hint = "Call mono_attach first" }
+    end
+    local go = parse_addr(params.game_object)
+    if not go then return { success = false, error_code = "INVALID_ADDRESS", error = "Invalid game_object address" } end
+    if type(unity) == "table" and unity.getComponents then
+        local ok, comps = pcall(unity.getComponents, go)
+        if ok and type(comps) == "table" then
+            local out = {}
+            for _, c in ipairs(comps) do
+                local cls, cname = mono_object_getClass(c)
+                out[#out + 1] = { address = to_hex(c), class_handle = to_hex(cls), class_name = cname }
+            end
+            return { success = true, unityscript_available = true, game_object = to_hex(go), components = out }
+        end
+    end
+    local cls, cname = mono_object_getClass(go)
+    return {
+        success = true,
+        unityscript_available = false,
+        fallback = "mono_readonly",
+        game_object = to_hex(go),
+        object_class = cname,
+        class_handle = to_hex(cls),
+        components = {},
+    }
+end
+
+handlers.dotnet_enum_classes = function(params)
+    if not getDotNetDataCollector then
+        return { success = false, error_code = "INTERNAL_ERROR", error = "getDotNetDataCollector unavailable" }
+    end
+    local dc = getDotNetDataCollector()
+    if not dc or not dc.Attached then
+        return { success = false, error_code = "MONO_NOT_ATTACHED", error = ".NET DataCollector is not attached to target process" }
+    end
+    local filter = params.filter and tostring(params.filter):lower() or nil
+    local offset = math.max(0, tonumber(params.offset) or 0)
+    local limit = math.min(500, math.max(1, tonumber(params.limit) or 100))
+    local all = {}
+    local domains = dc.enumDomains() or {}
+    for _, d in ipairs(domains) do
+        local mods = dc.enumModuleList(d.DomainHandle) or {}
+        for _, m in ipairs(mods) do
+            local types = dc.enumTypeDefs(m.ModuleHandle) or {}
+            for _, t in ipairs(types) do
+                local tn = tostring(t.Name or "")
+                if not filter or tn:lower():find(filter, 1, true) then
+                    all[#all + 1] = { name = tn, token = to_hex(t.TypeDefToken), module = m.Name }
+                end
+            end
+        end
+    end
+    local page = {}
+    for i = offset + 1, math.min(#all, offset + limit) do page[#page + 1] = all[i] end
+    return { success = true, offset = offset, limit = limit, total = #all, returned = #page, classes = page }
+end
+
 function M.dispatch(method, params_json)
     local err_handler = (debug and debug.traceback) or tostring
     local ok, result = xpcall(function()
