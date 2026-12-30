@@ -274,7 +274,8 @@ async fn ui_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
         .mono_attached
         .load(std::sync::atomic::Ordering::Acquire);
     let saved_log_files = state.list_saved_log_files().len();
-    let proc_meta = state.current_process_meta();
+    let (proc_meta, _, proc_log_files) = state.matching_saved_log_files_for_current_process();
+    let process_log_files = proc_log_files.len();
     let fallback_reason = state
         .port_fallback_reason
         .read()
@@ -312,6 +313,7 @@ async fn ui_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
         "kb_game_id": kb_game_id,
         "logs_dir": state.logs_dir.display().to_string(),
         "saved_log_files": saved_log_files,
+        "process_log_files": process_log_files,
         "version": crate::APP_VERSION,
         "author": "XoRLiO",
         "website": "https://xorlio.net",
@@ -413,6 +415,19 @@ async fn ui_logs_files(State(state): State<Arc<AppState>>, headers: HeaderMap) -
         "files": files,
     }))
     .into_response()
+}
+
+async fn ui_logs_history(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_host_and_origin(&headers) || !has_valid_session_cookie(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let state_clone = state.clone();
+    let history = tokio::task::spawn_blocking(move || {
+        state_clone.load_saved_logs_for_current_process(5000)
+    })
+    .await
+    .unwrap_or_else(|_| state.load_saved_logs_for_current_process(5000));
+    Json(history).into_response()
 }
 
 fn open_folder_in_explorer(dir: &std::path::Path) -> std::io::Result<()> {
@@ -630,6 +645,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/ui/api/config", get(ui_get_config).post(ui_update_config))
         .route("/ui/api/logs", get(ui_logs))
         .route("/ui/api/logs/files", get(ui_logs_files))
+        .route("/ui/api/logs/history", get(ui_logs_history))
         .route("/ui/api/logs/open-folder", post(ui_logs_open_folder))
         .route("/ui/api/kb", get(ui_kb_get).post(ui_kb_post))
         .route("/ui/api/jobs", get(ui_jobs_get))

@@ -105,6 +105,37 @@ pub struct SavedLogFile {
     pub modified_ms: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedLogsHistory {
+    pub process_slug: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_name: Option<String>,
+    pub kb_game_id: String,
+    pub files: Vec<String>,
+    pub total_found: usize,
+    pub truncated: bool,
+    pub logs: Vec<RequestLogEvent>,
+}
+
+fn matches_process_log_file(filename: &str, slug: &str) -> bool {
+    if slug.is_empty() {
+        return false;
+    }
+    let Some(rest) = filename.strip_prefix(slug).and_then(|s| s.strip_prefix('_')) else {
+        return false;
+    };
+    let Some(date_part) = rest.strip_suffix(".jsonl") else {
+        return false;
+    };
+    let b = date_part.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, ch)| i == 4 || i == 7 || ch.is_ascii_digit())
+}
+
 /// Converts UNIX epoch milliseconds into `(YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS.sssZ)` in UTC.
 pub fn format_utc_date_and_iso(timestamp_ms: u64) -> (String, String) {
     let total_secs = timestamp_ms / 1000;
@@ -594,6 +625,101 @@ impl AppState {
         }
         files.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| b.name.cmp(&a.name)));
         files
+    }
+
+    pub fn matching_saved_log_files_for_current_process(&self) -> (ProcessMeta, String, Vec<String>) {
+        let meta = self.current_process_meta();
+        let primary_slug = sanitize_log_process_slug(meta.process_name.as_deref(), meta.pid);
+        let mut slugs = vec![primary_slug.clone()];
+
+        if !meta.kb_game_id.is_empty() && meta.kb_game_id != "default_game" {
+            let kb_slug = sanitize_log_process_slug(Some(&meta.kb_game_id), None);
+            if !slugs.contains(&kb_slug) {
+                slugs.push(kb_slug.clone());
+            }
+            if let Some(stripped) = kb_slug.strip_suffix("_exe")
+                && !stripped.is_empty()
+                && !slugs.iter().any(|s| s == stripped)
+            {
+                slugs.push(stripped.to_string());
+            }
+        }
+        if let Some(pid) = meta.pid {
+            let pid_slug = format!("pid_{pid}");
+            if !slugs.contains(&pid_slug) {
+                slugs.push(pid_slug);
+            }
+        }
+
+        let mut matched = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&self.logs_dir) {
+            for entry in rd.flatten() {
+                let Ok(fmeta) = entry.metadata() else {
+                    continue;
+                };
+                if !fmeta.is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if slugs.iter().any(|s| matches_process_log_file(&name, s)) {
+                    matched.push(name);
+                }
+            }
+        }
+        matched.sort();
+        (meta, primary_slug, matched)
+    }
+
+    /// Loads all saved `tool_call` log records on disk matching the currently attached process & game.
+    /// Keeps up to `max_entries` newest records in chronological order.
+    pub fn load_saved_logs_for_current_process(&self, max_entries: usize) -> SavedLogsHistory {
+        let cap = max_entries.max(1);
+        let (meta, primary_slug, files) = self.matching_saved_log_files_for_current_process();
+        let mut buf: VecDeque<RequestLogEvent> = VecDeque::with_capacity(cap.min(1024));
+        let mut total_found: usize = 0;
+
+        for name in &files {
+            let path = self.logs_dir.join(name);
+            let Ok(file) = std::fs::File::open(&path) else {
+                continue;
+            };
+            use std::io::BufRead;
+            let reader = std::io::BufReader::new(file);
+            for line in reader.lines().map_while(Result::ok) {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                    continue;
+                };
+                if let Some(rt) = val.get("record_type").and_then(|v| v.as_str())
+                    && rt != "tool_call"
+                {
+                    continue;
+                }
+                if val.get("tool").and_then(|v| v.as_str()).is_none() {
+                    continue;
+                }
+                if let Ok(ev) = serde_json::from_value::<RequestLogEvent>(val) {
+                    total_found += 1;
+                    if buf.len() >= cap {
+                        buf.pop_front();
+                    }
+                    buf.push_back(ev);
+                }
+            }
+        }
+
+        SavedLogsHistory {
+            process_slug: primary_slug,
+            process_name: meta.process_name,
+            kb_game_id: meta.kb_game_id,
+            files,
+            total_found,
+            truncated: total_found > cap,
+            logs: buf.into_iter().collect(),
+        }
     }
 
     pub fn notify_tools_list_changed(&self) {

@@ -776,12 +776,56 @@ async fn test_auto_save_audit_logs_persist_every_tool_call_and_list_files() {
         .header(header::COOKIE, &cookie)
         .body(Body::empty())
         .unwrap();
-    let resp_files = router.oneshot(req_files).await.unwrap();
+    let resp_files = router.clone().oneshot(req_files).await.unwrap();
     assert_eq!(resp_files.status(), StatusCode::OK);
     let body = resp_files.into_body().collect().await.unwrap().to_bytes();
     let val: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(val["auto_save_logs"], true);
     assert_eq!(val["files"].as_array().unwrap().len(), 1);
+
+    // Seed an earlier day's log for the same process + unrelated game & prefix-colliding PID logs
+    std::fs::write(
+        state.logs_dir.join("pid_1234_2025-01-01.jsonl"),
+        concat!(
+            r#"{"record_type":"session_header","timestamp_ms":1735689600000,"time_utc":"2025-01-01T00:00:00.000Z","server":"Rust-CheatEngine-MCP","version":"1.0.0","process":{"pid":1234,"arch":"x64","engine":"Native","recommended_toolset":"all","module_count":0,"kb_game_id":"default_game"}}"#,
+            "\n",
+            r#"{"record_type":"tool_call","id":1,"timestamp_ms":1735689601000,"time_utc":"2025-01-01T00:00:01.000Z","pid":1234,"tool":"ping","summary":"PID 1234","duration_ms":2,"ok":true}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        state.logs_dir.join("other_game_2025-01-01.jsonl"),
+        r#"{"record_type":"tool_call","id":1,"timestamp_ms":1735689602000,"time_utc":"2025-01-01T00:00:02.000Z","pid":9999,"tool":"other_tool","duration_ms":1,"ok":true}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        state.logs_dir.join("pid_12345_2025-01-01.jsonl"),
+        r#"{"record_type":"tool_call","id":1,"timestamp_ms":1735689603000,"time_utc":"2025-01-01T00:00:03.000Z","pid":12345,"tool":"wrong_pid_tool","duration_ms":1,"ok":true}"#,
+    )
+    .unwrap();
+
+    // Verify /ui/api/logs/history returns ONLY logs for current process across all dates
+    let req_hist = Request::builder()
+        .method("GET")
+        .uri("/ui/api/logs/history")
+        .header(header::HOST, "127.0.0.1:8765")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let resp_hist = router.oneshot(req_hist).await.unwrap();
+    assert_eq!(resp_hist.status(), StatusCode::OK);
+    let hist_body = resp_hist.into_body().collect().await.unwrap().to_bytes();
+    let hist: Value = serde_json::from_slice(&hist_body).unwrap();
+    assert_eq!(hist["process_slug"], "pid_1234");
+    assert_eq!(hist["files"].as_array().unwrap().len(), 2);
+    assert_eq!(hist["total_found"], 3);
+    assert_eq!(hist["truncated"], false);
+    let logs = hist["logs"].as_array().unwrap();
+    assert_eq!(logs.len(), 3);
+    assert_eq!(logs[0]["tool"], "ping");
+    assert_eq!(logs[1]["tool"], "read_memory");
+    assert_eq!(logs[2]["tool"], "read_memory");
 }
 
 #[tokio::test]

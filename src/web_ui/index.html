@@ -1470,6 +1470,11 @@
             <button type="button" class="seg-btn" onclick="setLogFilter('err', this)">Errors</button>
           </div>
 
+          <button type="button" class="btn btn-sm" id="btnLoadSavedLogs" title="Load all saved disk logs for the current process &amp; game" onclick="loadSavedLogs(this)">
+            <i data-lucide="history"></i>
+            <span>Load saved logs</span>
+          </button>
+
           <button type="button" class="btn btn-sm" id="btnOpenLogsFolder" title="Open saved logs folder in Explorer" onclick="openLogsFolder()">
             <i data-lucide="folder-open"></i>
             <span>Open logs folder</span>
@@ -1733,6 +1738,8 @@
     let toastTimer = null;
     let seqId = 0;
     let seenServerLogIds = new Set();
+    let seenLogFingerprints = new Set();
+    const MAX_LOG_ITEMS = 5000;
     let sseAbortController = null;
     let sseReconnectTimer = null;
     let sseConnected = false;
@@ -1749,7 +1756,14 @@
 
     function formatTime(ts) {
       const d = ts ? new Date(ts) : new Date();
-      return d.toTimeString().slice(0, 8);
+      const now = new Date();
+      const hms = d.toTimeString().slice(0, 8);
+      if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+        return hms;
+      }
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${mm}-${dd} ${hms}`;
     }
 
     function runAnim(target, keyframes, options) {
@@ -1954,6 +1968,12 @@
           const cnt = Number(state.saved_log_files || 0);
           openBtn.title = `Open saved logs folder: ${state.logs_dir} (${cnt} file${cnt === 1 ? '' : 's'})`;
         }
+        const loadBtn = document.getElementById('btnLoadSavedLogs');
+        if (loadBtn) {
+          const pcnt = Number(state.process_log_files || 0);
+          const targetLabel = state.process_name || (state.attached_pid ? `PID ${state.attached_pid}` : 'current process');
+          loadBtn.title = `Load all saved disk logs for ${targetLabel} (${pcnt} file${pcnt === 1 ? '' : 's'})`;
+        }
 
         const mcpEl = document.getElementById('mcpUrl');
         mcpEl.textContent = state.mcp_url;
@@ -2014,6 +2034,54 @@
       }
     }
 
+    function logFingerprint(item) {
+      return `${item.timestamp_ms}|${item.tool}|${item.duration_ms}|${item.ok ? 1 : 0}|${item.pid ?? ''}`;
+    }
+
+    async function loadSavedLogs(btn) {
+      if (btn) btn.disabled = true;
+      try {
+        const r = await fetch('/ui/api/logs/history', { credentials: 'same-origin' });
+        if (!r.ok) {
+          showToast('Failed to load saved logs', true);
+          return;
+        }
+        const data = await r.json();
+        const files = Array.isArray(data.files) ? data.files : [];
+        const targetLabel = data.process_name || data.process_slug || 'current process';
+        if (!files.length) {
+          showToast(`No saved logs found for ${targetLabel}`);
+          return;
+        }
+        const list = Array.isArray(data.logs) ? data.logs : [];
+        let added = 0;
+        for (const ev of list) {
+          const item = normalizeLog(ev, true);
+          const fp = logFingerprint(item);
+          if (seenLogFingerprints.has(fp)) {
+            continue;
+          }
+          seenLogFingerprints.add(fp);
+          logItems.push(item);
+          added++;
+        }
+        logItems.sort((a, b) => (b.timestamp_ms - a.timestamp_ms) || (b._id - a._id));
+        if (logItems.length > MAX_LOG_ITEMS) logItems.length = MAX_LOG_ITEMS;
+        renderChart(false);
+        renderLogs(null);
+        if (added === 0) {
+          showToast(`All ${data.total_found || list.length} saved logs for ${targetLabel} already loaded`);
+        } else {
+          const suffix = data.truncated ? ` (latest ${list.length} of ${data.total_found})` : '';
+          showToast(`Loaded ${added} log${added === 1 ? '' : 's'} from ${files.length} file${files.length === 1 ? '' : 's'} for ${targetLabel}${suffix}`);
+        }
+      } catch {
+        showToast('Failed to load saved logs', true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
     async function saveConfig() {
       const btn = document.getElementById('btnSave');
       btn.disabled = true;
@@ -2044,12 +2112,13 @@
       }
     }
 
-    function normalizeLog(ev) {
+    function normalizeLog(ev, fromDisk = false) {
       const serverId = Number(ev.id || 0);
       return {
-        _id: serverId > 0 ? serverId : ++seqId,
-        server_id: serverId,
-        timestamp_ms: ev.timestamp_ms || ev.ts || Date.now(),
+        _id: ++seqId,
+        server_id: fromDisk ? 0 : serverId,
+        from_disk: !!fromDisk,
+        timestamp_ms: Number(ev.timestamp_ms || ev.ts || Date.now()),
         pid: ev.pid ?? null,
         process_name: ev.process_name || '',
         ok: !!ev.ok,
@@ -2065,15 +2134,20 @@
     }
 
     function appendLog(ev, animateNew = true) {
-      const item = normalizeLog(ev);
+      const item = normalizeLog(ev, false);
+      const fp = logFingerprint(item);
       if (item.server_id > 0) {
         if (item.server_id <= clearedBeforeServerId || seenServerLogIds.has(item.server_id)) {
           return false;
         }
         seenServerLogIds.add(item.server_id);
       }
+      if (seenLogFingerprints.has(fp)) {
+        return false;
+      }
+      seenLogFingerprints.add(fp);
       logItems.unshift(item);
-      if (logItems.length > 500) logItems.length = 500;
+      if (logItems.length > MAX_LOG_ITEMS) logItems.length = MAX_LOG_ITEMS;
       renderChart(animateNew);
       renderLogs(animateNew ? item._id : null);
       return true;
@@ -2087,20 +2161,23 @@
         let added = 0;
         let lastId = null;
         for (const ev of list) {
-          const item = normalizeLog(ev);
+          const item = normalizeLog(ev, false);
+          const fp = logFingerprint(item);
           if (item.server_id > 0) {
             if (item.server_id <= clearedBeforeServerId || seenServerLogIds.has(item.server_id)) {
               continue;
             }
             seenServerLogIds.add(item.server_id);
-          } else if (logItems.some(x => x.tool === item.tool && x.duration_ms === item.duration_ms && x.time === item.time && x.ok === item.ok)) {
+          }
+          if (seenLogFingerprints.has(fp)) {
             continue;
           }
+          seenLogFingerprints.add(fp);
           logItems.unshift(item);
           lastId = item._id;
           added++;
         }
-        if (logItems.length > 500) logItems.length = 500;
+        if (logItems.length > MAX_LOG_ITEMS) logItems.length = MAX_LOG_ITEMS;
         if (added > 0) {
           renderChart(animateLatest && added === 1);
           renderLogs(animateLatest && added === 1 ? lastId : null);
@@ -2211,6 +2288,7 @@
       }
       logItems = [];
       seenServerLogIds.clear();
+      seenLogFingerprints.clear();
       selectedIdx = -1;
       closeInspector();
       renderChart();
