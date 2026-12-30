@@ -1907,14 +1907,23 @@ local function load_png_into_picture(pic, hex)
             ms.destroy()
             return false
         end
-        ms.Position = 0
+        local loaded = false
         if pic.PNG and pic.PNG.loadFromStream then
-            pic.PNG.loadFromStream(ms)
-        else
-            pic.loadFromStream(ms)
+            ms.Position = 0
+            local ok1 = pcall(function() pic.PNG.loadFromStream(ms) end)
+            if ok1 and (pic.Width or 0) > 0 and (pic.Height or 0) > 0 then
+                loaded = true
+            end
+        end
+        if not loaded and pic.loadFromStream then
+            ms.Position = 0
+            local ok2 = pcall(function() pic.loadFromStream(ms) end)
+            if ok2 and (pic.Width or 0) > 0 and (pic.Height or 0) > 0 then
+                loaded = true
+            end
         end
         ms.destroy()
-        return true
+        return loaded
     end)
     return ok and res == true
 end
@@ -1922,32 +1931,41 @@ end
 local function draw_fallback_dot_on_image(img, color_rgb)
     if not img then return end
     pcall(function()
-        local w = img.Width > 0 and img.Width or 16
-        local h = img.Height > 0 and img.Height or 16
-        local bmp = img.Picture.Bitmap
-        bmp.Width = w
-        bmp.Height = h
+        local w = img.Width > 0 and img.Width or 20
+        local h = img.Height > 0 and img.Height or 20
+        local bmp = createBitmap(w, h)
+        local bg = 0xFF00FF -- clFuchsia transparency key
+        local use_transparent = true
+        pcall(function()
+            if img.Parent and type(img.Parent.Color) == "number" and img.Parent.Color >= 0 and img.Parent.Color <= 0xFFFFFF then
+                bg = img.Parent.Color
+                use_transparent = false
+            end
+        end)
         local c = bmp.Canvas
-        c.Brush.Color = 0xFF00FF -- clFuchsia transparency key
+        c.Brush.Color = bg
         c.FillRect(0, 0, w, h)
-        c.Pen.Color = 0x202020
+        c.Pen.Color = 0x1E1E1E
         c.Brush.Color = color_rgb
         c.Ellipse(2, 2, w - 2, h - 2)
-        img.Transparent = true
+        img.Picture.assign(bmp)
+        bmp.destroy()
+        img.Transparent = use_transparent
     end)
 end
 
-local function load_bmp_from_hex(hex)
+local function load_bmp_from_hex(hex, icon_size)
     if type(hex) ~= "string" or #hex < 54 or not createMemoryStream or not createBitmap then
         return nil
     end
     local bytes = hex_to_bytes_table(hex)
     if not bytes or #bytes < 54 then return nil end
+    local sz = icon_size or 24
     local ok, bmp = pcall(function()
         local ms = createMemoryStream()
         ms.write(bytes, #bytes)
         ms.Position = 0
-        local b = createBitmap(16, 16)
+        local b = createBitmap(sz, sz)
         b.loadFromStream(ms)
         ms.destroy()
         return b
@@ -1961,10 +1979,10 @@ local function load_bmp_from_hex(hex)
     return nil
 end
 
-local function load_icon_into_image_list(il, icon_key)
+local function load_icon_into_image_list(il, icon_key, icon_size)
     local hex_bmp = ui_state.bmp_icons[icon_key]
     if hex_bmp then
-        local bmp = load_bmp_from_hex(hex_bmp)
+        local bmp = load_bmp_from_hex(hex_bmp, icon_size)
         if bmp then
             local ok, idx = pcall(function()
                 return il.add(bmp, nil)
@@ -1996,11 +2014,12 @@ end
 local function ensure_menu_image_list(parent)
     if ui_state.image_list then return ui_state.image_list end
     if not parent or not createImageList then return nil end
+    local icon_sz = 24
     local ok, il = pcall(function()
         local mf = getMainForm and getMainForm() or nil
         local list = createImageList(mf)
-        list.Width = 16
-        list.Height = 16
+        list.Width = icon_sz
+        list.Height = icon_sz
         pcall(function() list.Masked = false end)
         pcall(function() list.ColorDepth = 6 end) -- cd32Bit
         parent.SubMenuImages = list
@@ -2011,7 +2030,7 @@ local function ensure_menu_image_list(parent)
     ui_state.icon_indices = {}
     local keys = { "dot_green", "dot_amber", "dot_red", "play", "stop", "restart", "dashboard", "copy", "folder", "info" }
     for _, k in ipairs(keys) do
-        local idx = load_icon_into_image_list(il, k)
+        local idx = load_icon_into_image_list(il, k, icon_sz)
         if idx >= 0 then
             ui_state.icon_indices[k] = idx
         end
@@ -2055,18 +2074,37 @@ local function set_menu_item_icon(item, icon_key)
     end)
 end
 
-local function find_menu_item_by_caption(root, target_caption)
+local function find_menu_item_any(root, captions)
     if not root then return nil, nil end
     local count = root.Count or 0
     for i = 0, count - 1 do
         local child = root.Item[i]
         if child then
             local cap = tostring(child.Caption or "")
-            if cap == target_caption then
-                return child, root
+            for _, target in ipairs(captions) do
+                if cap == target then
+                    return child, root
+                end
             end
-            local found, parent = find_menu_item_by_caption(child, target_caption)
+            local found, parent = find_menu_item_any(child, captions)
             if found then return found, parent end
+        end
+    end
+    return nil, nil
+end
+
+local function find_menu_item_prefix(root, prefixes)
+    if not root then return nil, nil end
+    local count = root.Count or 0
+    for i = 0, count - 1 do
+        local child = root.Item[i]
+        if child then
+            local cap = tostring(child.Caption or "")
+            for _, pref in ipairs(prefixes) do
+                if cap:sub(1, #pref) == pref then
+                    return child, root
+                end
+            end
         end
     end
     return nil, nil
@@ -2121,10 +2159,13 @@ local function position_status_dot()
                 text_left = pl_left + pl_width - text_w
             end
         end
-        local sz = 16
-        local desired_left = text_left - sz - 6
+        local pl_h = pl.Height or 22
+        local sz = math.max(16, math.min(22, pl_h - 3))
+        if dot.Width ~= sz then dot.Width = sz end
+        if dot.Height ~= sz then dot.Height = sz end
+        local desired_left = text_left - sz - 8
         if desired_left < 2 then desired_left = 2 end
-        local desired_top = (pl.Top or 0) + math.floor(((pl.Height or sz) - sz) / 2)
+        local desired_top = (pl.Top or 0) + math.floor((pl_h - sz) / 2)
         if dot.Left ~= desired_left then dot.Left = desired_left end
         if dot.Top ~= desired_top then dot.Top = desired_top end
         dot.Visible = true
@@ -2249,19 +2290,21 @@ local function apply_ui_status(status)
         pcall(function()
             if ui_state.last_dot_key ~= dot_key then
                 local loaded = false
-                local hex_bmp = ui_state.bmp_icons[dot_key]
-                if hex_bmp then
-                    local bmp = load_bmp_from_hex(hex_bmp)
-                    if bmp then
-                        ui_state.dot.Picture.Bitmap.assign(bmp)
-                        bmp.destroy()
-                        loaded = true
-                    end
+                -- Primary: RGBA PNG directly into TCEImage.Picture (native alpha blend on dark/light CE themes)
+                local hex_png = ui_state.icons[dot_key]
+                if hex_png and ui_state.dot.Picture then
+                    loaded = load_png_into_picture(ui_state.dot.Picture, hex_png)
                 end
+                -- Fallback: 32-bit BMP via Picture.assign(bmp) (TBitmap in CE Lua has no .assign!)
                 if not loaded then
-                    local hex = ui_state.icons[dot_key]
-                    if hex and ui_state.dot.Picture then
-                        loaded = load_png_into_picture(ui_state.dot.Picture, hex)
+                    local hex_bmp = ui_state.bmp_icons[dot_key]
+                    if hex_bmp then
+                        local bmp = load_bmp_from_hex(hex_bmp, 24)
+                        if bmp then
+                            local ok_a = pcall(function() ui_state.dot.Picture.assign(bmp) end)
+                            bmp.destroy()
+                            loaded = ok_a and (ui_state.dot.Picture.Width or 0) > 0
+                        end
                     end
                 end
                 if loaded then
@@ -2273,6 +2316,9 @@ local function apply_ui_status(status)
                 end
                 ui_state.last_dot_key = dot_key
             end
+        end)
+        -- Always update tooltip in its own pcall so picture issues can never hide hints
+        pcall(function()
             ui_state.dot.Hint = hint
             ui_state.dot.ParentShowHint = false
             ui_state.dot.ShowHint = true
@@ -2353,8 +2399,8 @@ handlers.ui_install = function(params)
             local parent = pl.Parent or mf
             local img = createImage(parent)
             img.Name = "CeMcpStatusDot"
-            img.Width = 16
-            img.Height = 16
+            img.Width = 20
+            img.Height = 20
             img.Stretch = true
             img.Proportional = true
             img.ParentShowHint = false
@@ -2377,12 +2423,16 @@ handlers.ui_install = function(params)
     pcall(function()
         local menu_root = mf.Menu and mf.Menu.Items
         if not menu_root then return end
-        local mi_start, parent = find_menu_item_by_caption(menu_root, "MCP: Start / Stop")
+        local mi_start, parent = find_menu_item_any(menu_root, {
+            "MCP: Start / Stop",
+            "Stop MCP Server",
+            "Start MCP Server",
+        })
         if not mi_start or not parent then return end
-        local mi_dash = find_menu_item_by_caption(parent, "MCP: Open Dashboard")
-        local mi_copy = find_menu_item_by_caption(parent, "MCP: Copy MCP URL")
-        local mi_restart = find_menu_item_by_caption(parent, "MCP: Restart Server")
-        local mi_logs = find_menu_item_by_caption(parent, "MCP: Open Logs Folder")
+        local mi_dash = find_menu_item_any(parent, { "MCP: Open Dashboard", "Open Web Dashboard" })
+        local mi_copy = find_menu_item_prefix(parent, { "MCP: Copy MCP URL", "Copy MCP URL" })
+        local mi_restart = find_menu_item_prefix(parent, { "MCP: Restart Server", "Restart MCP Server", "Restart Server" })
+        local mi_logs = find_menu_item_any(parent, { "MCP: Open Logs Folder", "Open Logs && Config Folder" })
 
         ui_state.menu_parent = parent
         ui_state.items.start_stop = mi_start
@@ -2396,7 +2446,14 @@ handlers.ui_install = function(params)
         -- Insert header, separators, and about link around our items (CE TMenuItem has no indexOf!)
         local idx = find_menu_index(parent, mi_start)
         if idx >= 0 then
-            local header = make_extra_menu_item(parent, "MCP: Initializing...", false, nil)
+            -- Keep header Enabled=true so Windows renders the green/amber/red status dot in vivid color (not greyed out!)
+            local header = make_extra_menu_item(parent, "MCP: Initializing...", true, function()
+                if ui_state.last_status_running and ui_state.items.dashboard then
+                    pcall(function() ui_state.items.dashboard.doClick() end)
+                elseif ui_state.items.start_stop then
+                    pcall(function() ui_state.items.start_stop.doClick() end)
+                end
+            end)
             local sep1 = make_extra_menu_item(parent, "-", true, nil)
             parent.insert(idx, header)
             parent.insert(idx + 1, sep1)
@@ -2444,6 +2501,18 @@ handlers.ui_install = function(params)
         dot_created = dot_created,
         menu_styled = menu_styled,
     }
+end
+
+handlers.ui_ensure = function(params)
+    local dot_ok = false
+    if ui_state.dot then
+        pcall(function() dot_ok = ui_state.dot.Parent ~= nil end)
+    end
+    local menu_ok = ui_state.items.status_header ~= nil and ui_state.image_list ~= nil
+    if not ui_state.installed or not dot_ok or not menu_ok then
+        return handlers.ui_install(params)
+    end
+    return handlers.ui_update(params)
 end
 
 handlers.ui_update = function(params)

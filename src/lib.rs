@@ -22,11 +22,12 @@ use state::AppState;
 use std::ffi::{c_char, c_int, c_void};
 use std::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 static PLUGIN_NAME: &[u8] = b"Rust-CheatEngine-MCP v0.1.0 (XoRLiO - https://xorlio.net)\0";
 static MENU_START_STOP: &[u8] = b"MCP: Start / Stop\0";
@@ -41,12 +42,20 @@ struct RunningServer {
     thread: Option<JoinHandle<()>>,
 }
 
+struct LifecycleWatcher {
+    stop_tx: Option<watch::Sender<bool>>,
+    thread: Option<JoinHandle<()>>,
+}
+
 struct PluginRuntime {
     plugin_id: c_int,
+    main_thread_id: u32,
     menu_ids: Vec<c_int>,
     state: Arc<AppState>,
     registry: Arc<ToolRegistry>,
+    manually_stopped: AtomicBool,
     server: Mutex<Option<RunningServer>>,
+    watcher: Mutex<Option<LifecycleWatcher>>,
 }
 
 static RUNTIME: Mutex<Option<Arc<PluginRuntime>>> = Mutex::new(None);
@@ -72,28 +81,40 @@ pub fn log_line(msg: &str) {
 }
 
 /// Binds the loopback MCP HTTP listener on `preferred_port`.
-/// If `AddrInUse` occurs and `auto_fallback` is enabled, automatically tries
-/// `preferred_port + 1 ..= preferred_port + 30`, then ephemeral port `0`.
+/// Retries `preferred_port` briefly (up to 4 attempts over ~450ms) so quick CE restarts
+/// reclaim the primary port cleanly; if still `AddrInUse` and `auto_fallback` is enabled,
+/// automatically tries `preferred_port + 1 ..= preferred_port + 30`, then ephemeral port `0`.
 pub async fn bind_mcp_listener(
     preferred_port: u16,
     auto_fallback: bool,
 ) -> Result<(tokio::net::TcpListener, u16, Option<String>), String> {
     let primary_addr = std::net::SocketAddr::from(([127, 0, 0, 1], preferred_port));
-    match tokio::net::TcpListener::bind(primary_addr).await {
-        Ok(listener) => {
-            let actual = listener
-                .local_addr()
-                .map(|a| a.port())
-                .unwrap_or(preferred_port);
-            return Ok((listener, actual, None));
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && auto_fallback => {
-            log_line(&format!(
-                "[WARN] Preferred port {preferred_port} is busy (another process/bridge?); searching for fallback port..."
-            ));
-        }
-        Err(e) => {
-            return Err(format!("Failed to bind {primary_addr}: {e}"));
+    const PRIMARY_RETRIES: usize = 4;
+    for attempt in 0..PRIMARY_RETRIES {
+        match tokio::net::TcpListener::bind(primary_addr).await {
+            Ok(listener) => {
+                let actual = listener
+                    .local_addr()
+                    .map(|a| a.port())
+                    .unwrap_or(preferred_port);
+                return Ok((listener, actual, None));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                if attempt + 1 < PRIMARY_RETRIES {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    continue;
+                }
+                if auto_fallback {
+                    log_line(&format!(
+                        "[WARN] Preferred port {preferred_port} is busy (another process/bridge?); searching for fallback port..."
+                    ));
+                    break;
+                }
+                return Err(format!("Failed to bind {primary_addr}: {e}"));
+            }
+            Err(e) => {
+                return Err(format!("Failed to bind {primary_addr}: {e}"));
+            }
         }
     }
 
@@ -131,7 +152,11 @@ pub async fn bind_mcp_listener(
     }
 }
 
-fn call_ui_on_main_thread(state: &AppState, method: &str, params_json: &str) {
+fn call_ui_on_main_thread(rt: &PluginRuntime, method: &str, params_json: &str) {
+    // Safety guardrail: NEVER touch CE's lua_State* off CE's main UI thread!
+    if unsafe { GetCurrentThreadId() } != rt.main_thread_id {
+        return;
+    }
     if let Some(ef) = ce_sdk::get_exported()
         && let Some(get_lua_state) = ef.get_lua_state
         && let Ok(api) = LuaApi::load_from_process()
@@ -141,61 +166,151 @@ fn call_ui_on_main_thread(state: &AppState, method: &str, params_json: &str) {
             let _ = unsafe { execute_on_lua_state(&api, l, method, params_json) };
         }
     }
-    let _ = state;
+}
+
+fn build_ui_install_payload(state: &AppState) -> serde_json::Value {
+    serde_json::json!({
+        "icons": icons::build_icon_bundle_json(),
+        "bmp_icons": icons::build_menu_bmp_bundle_json(),
+        "status": state.health_snapshot(),
+    })
 }
 
 fn install_ce_ui(rt: &PluginRuntime) {
-    let payload = serde_json::json!({
-        "icons": icons::build_icon_bundle_json(),
-        "bmp_icons": icons::build_menu_bmp_bundle_json(),
-        "status": rt.state.health_snapshot(),
-    });
-    call_ui_on_main_thread(&rt.state, "ui_install", &payload.to_string());
+    let payload = build_ui_install_payload(&rt.state);
+    call_ui_on_main_thread(rt, "ui_install", &payload.to_string());
 }
 
 fn sync_ce_ui_on_main_thread(rt: &PluginRuntime) {
     let payload = serde_json::json!({
         "status": rt.state.health_snapshot(),
     });
-    call_ui_on_main_thread(&rt.state, "ui_update", &payload.to_string());
+    call_ui_on_main_thread(rt, "ui_update", &payload.to_string());
 }
 
 fn uninstall_ce_ui_on_main_thread(rt: &PluginRuntime) {
-    call_ui_on_main_thread(&rt.state, "ui_uninstall", "{}");
+    call_ui_on_main_thread(rt, "ui_uninstall", "{}");
 }
 
-fn spawn_ce_ui_watcher(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
-    let mut shutdown_rx = state.shutdown_tx.subscribe();
-    tokio::spawn(async move {
-        let mut last_key: Option<(bool, u16, Option<u32>, u64, u64)> = None;
-        let mut interval = tokio::time::interval(Duration::from_millis(1200));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                _ = interval.tick() => {
-                    let key = (
-                        state.is_server_running(),
-                        state.active_port(),
-                        state.memory.attached_pid(),
-                        state.request_count.load(Ordering::Relaxed),
-                        state.active_sse_clients.load(Ordering::Relaxed),
-                    );
-                    if last_key.as_ref() != Some(&key) {
-                        last_key = Some(key);
-                        let payload = serde_json::json!({
-                            "status": state.health_snapshot(),
-                        });
-                        let _ = state.lua.call("ui_update", payload, Duration::from_secs(2)).await;
+/// Runs for the entire plugin lifetime (independent of HTTP server start/stop):
+/// - Monitors process attach/detach every 500ms and auto-starts MCP when a target process is opened
+/// - Self-heals CE UI (status dot + Plugins menu icons) after cold CE startup
+/// - Keeps CE status dot tooltip & menu captions synced via the main-thread Lua dispatcher
+fn start_lifecycle_watcher(rt: &Arc<PluginRuntime>) {
+    let mut guard = rt.watcher.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_some() {
+        return;
+    }
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    let rt_weak = Arc::downgrade(rt);
+
+    let handle = std::thread::spawn(move || {
+        let Ok(tokio_rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        tokio_rt.block_on(async move {
+            let mut last_ui_key: Option<(bool, u16, Option<u32>, u64, u64)> = None;
+            let mut ui_ensured = false;
+            let mut ticks: u64 = 0;
+            let mut interval = tokio::time::interval(Duration::from_millis(500));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {
+                        ticks += 1;
+                        let Some(rt) = rt_weak.upgrade() else {
+                            break;
+                        };
+                        let state = &rt.state;
+
+                        // 1. Poll PID change (cancels stale jobs, clears UE/Mono caches, updates server.json)
+                        if let Some((_old_pid, new_pid)) = state.poll_pid_change()
+                            && let Some(pid) = new_pid
+                        {
+                            // Attaching to a new process clears any prior manual stop so MCP turns on automatically.
+                            rt.manually_stopped.store(false, Ordering::Release);
+                            let auto_on_attach = state
+                                .config
+                                .read()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .auto_start_on_attach;
+                            if auto_on_attach && !state.is_server_running() {
+                                log_line(&format!(
+                                    "[INFO] Target process attached (PID {pid}); auto-starting MCP server..."
+                                ));
+                                let rt_start = rt.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    start_http_server(&rt_start)
+                                })
+                                .await;
+                            }
+                        }
+
+                        // 2. Self-heal CE UI ~1s after cold CE startup in case MainForm wasn't ready during init
+                        if !ui_ensured && ticks >= 2 {
+                            let payload = build_ui_install_payload(state);
+                            if let Ok(resp) = state
+                                .lua
+                                .call("ui_ensure", payload, Duration::from_secs(2))
+                                .await
+                                && resp.get("success").and_then(|v| v.as_bool()) == Some(true)
+                            {
+                                ui_ensured = true;
+                            }
+                        }
+
+                        // 3. Push CE status dot + menu updates safely on CE's main thread when state changes
+                        let key = (
+                            state.is_server_running(),
+                            state.active_port(),
+                            state.memory.attached_pid(),
+                            state.request_count.load(Ordering::Relaxed),
+                            state.active_sse_clients.load(Ordering::Relaxed),
+                        );
+                        if last_ui_key.as_ref() != Some(&key) {
+                            last_ui_key = Some(key);
+                            let payload = serde_json::json!({
+                                "status": state.health_snapshot(),
+                            });
+                            let _ = state.lua.call("ui_update", payload, Duration::from_secs(2)).await;
+                        }
                     }
-                }
-                res = shutdown_rx.changed() => {
-                    if res.is_err() || *shutdown_rx.borrow() {
-                        break;
+                    res = stop_rx.changed() => {
+                        if res.is_err() || *stop_rx.borrow() {
+                            break;
+                        }
                     }
                 }
             }
+        });
+        tokio_rt.shutdown_timeout(Duration::from_millis(500));
+    });
+
+    *guard = Some(LifecycleWatcher {
+        stop_tx: Some(stop_tx),
+        thread: Some(handle),
+    });
+}
+
+fn stop_lifecycle_watcher(rt: &PluginRuntime) {
+    let watcher = rt.watcher.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(mut w) = watcher {
+        if let Some(tx) = w.stop_tx.take() {
+            let _ = tx.send(true);
         }
-    })
+        if let Some(handle) = w.thread.take() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = handle.join();
+                let _ = done_tx.send(());
+            });
+            let _ = done_rx.recv_timeout(Duration::from_secs(2));
+        }
+    }
 }
 
 fn start_http_server(rt: &PluginRuntime) -> bool {
@@ -265,8 +380,6 @@ fn start_http_server(rt: &PluginRuntime) -> bool {
                 "[INFO] MCP server listening on http://127.0.0.1:{actual_port}/mcp (discovery: {})",
                 state.discovery_path.display()
             ));
-            let _pid_watcher = state.spawn_pid_watcher();
-            let _ui_watcher = spawn_ce_ui_watcher(state.clone());
             let app = mcp::http::build_router(state.clone(), registry);
             let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
@@ -337,6 +450,7 @@ fn stop_http_server(rt: &PluginRuntime) {
 }
 
 fn teardown_runtime(rt: &PluginRuntime) {
+    stop_lifecycle_watcher(rt);
     rt.state.jobs.cancel_all();
     // Clean up any active MCP breakpoints and resume halted target BEFORE stopping Lua/server.
     let (bp_addrs, should_continue) = rt.state.debug.clear_tracking_and_cancel_watchdogs();
@@ -425,8 +539,10 @@ unsafe extern "system" fn menu_toggle_server() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if let Some(rt) = current_runtime() {
             if *rt.state.server_running.read().unwrap_or_else(|e| e.into_inner()) {
+                rt.manually_stopped.store(true, Ordering::Release);
                 stop_http_server(&rt);
             } else {
+                rt.manually_stopped.store(false, Ordering::Release);
                 start_http_server(&rt);
             }
         }
@@ -438,6 +554,7 @@ unsafe extern "system" fn menu_open_dashboard() {
         if let Some(rt) = current_runtime() {
             let running = *rt.state.server_running.read().unwrap_or_else(|e| e.into_inner());
             if running || start_http_server(&rt) {
+                rt.manually_stopped.store(false, Ordering::Release);
                 open_url_in_browser(&rt.state.dashboard_url());
             }
         }
@@ -455,6 +572,7 @@ unsafe extern "system" fn menu_copy_url() {
 unsafe extern "system" fn menu_restart_server() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if let Some(rt) = current_runtime() {
+            rt.manually_stopped.store(false, Ordering::Release);
             stop_http_server(&rt);
             start_http_server(&rt);
         }
@@ -577,19 +695,32 @@ pub unsafe extern "system" fn CEPlugin_InitializePlugin(
 
         let state = AppState::new(config, config_path, memory, lua);
         let registry = Arc::new(tools::build_all_tools());
+        let main_thread_id = unsafe { GetCurrentThreadId() };
         let rt = Arc::new(PluginRuntime {
             plugin_id,
+            main_thread_id,
             menu_ids,
             state,
             registry,
+            manually_stopped: AtomicBool::new(false),
             server: Mutex::new(None),
+            watcher: Mutex::new(None),
         });
         *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt.clone());
 
-        if auto_start {
+        let should_start_now = auto_start
+            || (rt.state.memory.attached_pid().is_some()
+                && rt
+                    .state
+                    .config
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .auto_start_on_attach);
+        if should_start_now {
             start_http_server(&rt);
         }
         install_ce_ui(&rt);
+        start_lifecycle_watcher(&rt);
 
         log_line("[INFO] Rust-CheatEngine-MCP initialized");
         1

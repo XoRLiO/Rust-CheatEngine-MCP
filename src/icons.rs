@@ -1,5 +1,7 @@
-//! Pure-Rust generator for crisp 4x supersampled RGBA PNG icons embedded inside
-//! Cheat Engine's status indicator dot and Plugins menu (zero disk files, zero extra crates).
+//! Pure-Rust generator for crisp 4x supersampled 24x24 RGBA PNG & 32-bit BGRA BMPV4 icons
+//! embedded inside Cheat Engine's status indicator dot and Plugins menu (zero disk files, zero extra crates).
+
+pub const ICON_SIZE: u32 = 24;
 
 /// Encodes an RGBA pixel buffer (`width * height * 4` bytes) into a 32-bit BGRA BMP
 /// with a `BITMAPV4HEADER` (alpha masks preserved) for universal Lazarus/Win32 `TBitmap`
@@ -162,7 +164,7 @@ where
             for sy in 0..SS {
                 for sx in 0..SS {
                     let fx = (x as f32 + (sx as f32 + 0.5) / SS as f32) / size as f32;
-                    let fy = (y as f32 + (sy as f32 + 0.5) / size as f32) / size as f32;
+                    let fy = (y as f32 + (sy as f32 + 0.5) / SS as f32) / size as f32;
                     let c = shader(fx, fy);
                     let a = clamp01(c[3]);
                     acc[0] += clamp01(c[0]) * a;
@@ -183,14 +185,6 @@ where
         }
     }
     rgba
-}
-
-fn render_supersampled<F>(size: u32, shader: F) -> Vec<u8>
-where
-    F: Fn(f32, f32) -> [f32; 4],
-{
-    let rgba = render_supersampled_rgba(size, shader);
-    encode_rgba_png(size, size, &rgba)
 }
 
 fn hex_rgb(hex: u32) -> [f32; 3] {
@@ -230,348 +224,216 @@ fn sd_triangle(px: f32, py: f32, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32))
     let s0 = e0.0 * v0.1 - e0.1 * v0.0;
     let s1 = e1.0 * v1.1 - e1.1 * v1.0;
     let s2 = e2.0 * v2.1 - e2.1 * v2.0;
+    let d0 = sd_segment(px, py, p0.0, p0.1, p1.0, p1.1);
+    let d1 = sd_segment(px, py, p1.0, p1.1, p2.0, p2.1);
+    let d2 = sd_segment(px, py, p2.0, p2.1, p0.0, p0.1);
+    let d = d0.min(d1).min(d2);
     if (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0) || (s0 <= 0.0 && s1 <= 0.0 && s2 <= 0.0) {
-        let d0 = sd_segment(px, py, p0.0, p0.1, p1.0, p1.1);
-        let d1 = sd_segment(px, py, p1.0, p1.1, p2.0, p2.1);
-        let d2 = sd_segment(px, py, p2.0, p2.1, p0.0, p0.1);
-        -d0.min(d1).min(d2)
+        -d
     } else {
-        let d0 = sd_segment(px, py, p0.0, p0.1, p1.0, p1.1);
-        let d1 = sd_segment(px, py, p1.0, p1.1, p2.0, p2.1);
-        let d2 = sd_segment(px, py, p2.0, p2.1, p0.0, p0.1);
-        d0.min(d1).min(d2)
+        d
     }
 }
 
-/// Renders a glowing anti-aliased status dot (with subtle specular highlight and outer ring).
-pub fn status_dot_png(size: u32, core_hex: u32, hi_hex: u32, rim_hex: u32) -> Vec<u8> {
+fn shader_status_dot(u: f32, v: f32, core_hex: u32, hi_hex: u32, rim_hex: u32) -> [f32; 4] {
     let core = hex_rgb(core_hex);
     let hi = hex_rgb(hi_hex);
     let rim = hex_rgb(rim_hex);
-    render_supersampled(size, |u, v| {
-        let dx = u - 0.5;
-        let dy = v - 0.5;
-        let dist = (dx * dx + dy * dy).sqrt();
-        // Soft outer glow halo
-        let glow_alpha = if dist <= 0.48 && dist > 0.34 {
-            ((0.48 - dist) / 0.14) * 0.35
-        } else {
-            0.0
-        };
-        if dist <= 0.35 {
-            // Subtle dark rim on outer edge
-            if dist >= 0.30 {
-                let t = clamp01((dist - 0.30) / 0.05);
-                return [
-                    core[0] * (1.0 - t * 0.45) + rim[0] * (t * 0.45),
-                    core[1] * (1.0 - t * 0.45) + rim[1] * (t * 0.45),
-                    core[2] * (1.0 - t * 0.45) + rim[2] * (t * 0.45),
-                    1.0,
-                ];
-            }
-            // Radial highlight positioned toward top-left
-            let hx = u - 0.40;
-            let hy = v - 0.36;
-            let hd = (hx * hx + hy * hy).sqrt();
-            let h = clamp01(1.0 - hd / 0.28).powf(2.0) * 0.65;
-            [
-                core[0] * (1.0 - h) + hi[0] * h,
-                core[1] * (1.0 - h) + hi[1] * h,
-                core[2] * (1.0 - h) + hi[2] * h,
+    let dx = u - 0.5;
+    let dy = v - 0.5;
+    let dist = (dx * dx + dy * dy).sqrt();
+    // Vivid, generous glowing circle filling ~80% of canvas
+    let glow_alpha = if dist <= 0.49 && dist > 0.38 {
+        ((0.49 - dist) / 0.11) * 0.42
+    } else {
+        0.0
+    };
+    if dist <= 0.39 {
+        if dist >= 0.33 {
+            let t = clamp01((dist - 0.33) / 0.06);
+            return [
+                core[0] * (1.0 - t * 0.42) + rim[0] * (t * 0.42),
+                core[1] * (1.0 - t * 0.42) + rim[1] * (t * 0.42),
+                core[2] * (1.0 - t * 0.42) + rim[2] * (t * 0.42),
                 1.0,
-            ]
-        } else if glow_alpha > 0.0 {
-            [core[0], core[1], core[2], glow_alpha]
-        } else {
-            [0.0, 0.0, 0.0, 0.0]
+            ];
         }
-    })
+        let hx = u - 0.39;
+        let hy = v - 0.35;
+        let hd = (hx * hx + hy * hy).sqrt();
+        let h = clamp01(1.0 - hd / 0.30).powf(2.0) * 0.65;
+        [
+            core[0] * (1.0 - h) + hi[0] * h,
+            core[1] * (1.0 - h) + hi[1] * h,
+            core[2] * (1.0 - h) + hi[2] * h,
+            1.0,
+        ]
+    } else if glow_alpha > 0.0 {
+        [core[0], core[1], core[2], glow_alpha]
+    } else {
+        [0.0; 4]
+    }
 }
 
-pub fn play_icon_png(size: u32) -> Vec<u8> {
+fn shader_play(u: f32, v: f32) -> [f32; 4] {
     let fg = hex_rgb(0x22C55E);
     let hi = hex_rgb(0x86EFAC);
-    render_supersampled(size, |u, v| {
-        let d = sd_triangle(u, v, (0.28, 0.17), (0.80, 0.50), (0.28, 0.83));
-        if d <= 0.025 {
-            let t = clamp01(1.0 - v);
-            [
-                fg[0] * (0.88 + 0.12 * t) + hi[0] * (0.18 * t),
-                fg[1] * (0.88 + 0.12 * t) + hi[1] * (0.18 * t),
-                fg[2] * (0.88 + 0.12 * t) + hi[2] * (0.18 * t),
-                1.0,
-            ]
-        } else {
-            [0.0, 0.0, 0.0, 0.0]
-        }
-    })
+    if sd_triangle(u, v, (0.20, 0.11), (0.86, 0.50), (0.20, 0.89)) <= 0.025 {
+        let t = clamp01(1.0 - v);
+        [
+            fg[0] * (0.88 + 0.12 * t) + hi[0] * (0.18 * t),
+            fg[1] * (0.88 + 0.12 * t) + hi[1] * (0.18 * t),
+            fg[2] * (0.88 + 0.12 * t) + hi[2] * (0.18 * t),
+            1.0,
+        ]
+    } else {
+        [0.0; 4]
+    }
 }
 
-pub fn stop_icon_png(size: u32) -> Vec<u8> {
+fn shader_stop(u: f32, v: f32) -> [f32; 4] {
     let fg = hex_rgb(0xEF4444);
     let hi = hex_rgb(0xFCA5A5);
-    render_supersampled(size, |u, v| {
-        let d = sd_rounded_box(u - 0.5, v - 0.5, 0.27, 0.27, 0.08);
-        if d <= 0.0 {
-            let t = clamp01(1.0 - v) * 0.22;
-            [
-                fg[0] * (1.0 - t) + hi[0] * t,
-                fg[1] * (1.0 - t) + hi[1] * t,
-                fg[2] * (1.0 - t) + hi[2] * t,
-                1.0,
-            ]
-        } else {
-            [0.0, 0.0, 0.0, 0.0]
-        }
-    })
+    if sd_rounded_box(u - 0.5, v - 0.5, 0.35, 0.35, 0.10) <= 0.0 {
+        let t = clamp01(1.0 - v) * 0.24;
+        [
+            fg[0] * (1.0 - t) + hi[0] * t,
+            fg[1] * (1.0 - t) + hi[1] * t,
+            fg[2] * (1.0 - t) + hi[2] * t,
+            1.0,
+        ]
+    } else {
+        [0.0; 4]
+    }
 }
 
-pub fn restart_icon_png(size: u32) -> Vec<u8> {
+fn shader_restart(u: f32, v: f32) -> [f32; 4] {
     let fg = hex_rgb(0x38BDF8);
-    render_supersampled(size, |u, v| {
-        let dx = u - 0.5;
-        let dy = v - 0.5;
-        let dist = (dx * dx + dy * dy).sqrt();
-        let angle = dy.atan2(dx); // -pi..pi
-        let in_gap = angle > -0.85 && angle < -0.15;
-        let on_ring = !in_gap && (dist - 0.28).abs() <= 0.068;
-        let on_arrow = sd_triangle(u, v, (0.58, 0.09), (0.81, 0.30), (0.56, 0.34)) <= 0.01;
-        if on_ring || on_arrow {
-            [fg[0], fg[1], fg[2], 1.0]
-        } else {
-            [0.0, 0.0, 0.0, 0.0]
-        }
-    })
+    let dx = u - 0.5;
+    let dy = v - 0.5;
+    let dist = (dx * dx + dy * dy).sqrt();
+    let angle = dy.atan2(dx);
+    let in_gap = angle > -0.90 && angle < -0.10;
+    let on_ring = !in_gap && (dist - 0.33).abs() <= 0.075;
+    let on_arrow = sd_triangle(u, v, (0.58, 0.05), (0.89, 0.30), (0.56, 0.36)) <= 0.015;
+    if on_ring || on_arrow {
+        [fg[0], fg[1], fg[2], 1.0]
+    } else {
+        [0.0; 4]
+    }
 }
 
-pub fn dashboard_icon_png(size: u32) -> Vec<u8> {
+fn shader_dashboard(u: f32, v: f32) -> [f32; 4] {
     let c1 = hex_rgb(0x818CF8);
     let c2 = hex_rgb(0x38BDF8);
-    render_supersampled(size, |u, v| {
-        let tl = sd_rounded_box(u - 0.30, v - 0.30, 0.16, 0.16, 0.05) <= 0.0;
-        let tr = sd_rounded_box(u - 0.70, v - 0.30, 0.16, 0.16, 0.05) <= 0.0;
-        let bl = sd_rounded_box(u - 0.30, v - 0.70, 0.16, 0.16, 0.05) <= 0.0;
-        let br = sd_rounded_box(u - 0.70, v - 0.70, 0.16, 0.16, 0.05) <= 0.0;
-        if tl || br {
-            [c1[0], c1[1], c1[2], 1.0]
-        } else if tr || bl {
-            [c2[0], c2[1], c2[2], 1.0]
-        } else {
-            [0.0, 0.0, 0.0, 0.0]
-        }
-    })
+    let tl = sd_rounded_box(u - 0.28, v - 0.28, 0.19, 0.19, 0.06) <= 0.0;
+    let tr = sd_rounded_box(u - 0.72, v - 0.28, 0.19, 0.19, 0.06) <= 0.0;
+    let bl = sd_rounded_box(u - 0.28, v - 0.72, 0.19, 0.19, 0.06) <= 0.0;
+    let br = sd_rounded_box(u - 0.72, v - 0.72, 0.19, 0.19, 0.06) <= 0.0;
+    if tl || br {
+        [c1[0], c1[1], c1[2], 1.0]
+    } else if tr || bl {
+        [c2[0], c2[1], c2[2], 1.0]
+    } else {
+        [0.0; 4]
+    }
 }
 
-pub fn copy_icon_png(size: u32) -> Vec<u8> {
+fn shader_copy(u: f32, v: f32) -> [f32; 4] {
     let back = hex_rgb(0x94A3B8);
     let front = hex_rgb(0xE2E8F0);
-    render_supersampled(size, |u, v| {
-        let front_fill = sd_rounded_box(u - 0.59, v - 0.59, 0.21, 0.24, 0.05);
-        let front_border = (front_fill).abs() <= 0.055 && front_fill <= 0.055;
-        let back_border = (sd_rounded_box(u - 0.41, v - 0.41, 0.21, 0.24, 0.05)).abs() <= 0.052;
-        if front_border {
-            [front[0], front[1], front[2], 1.0]
-        } else if front_fill < -0.055 {
-            // Two subtle lines inside front document
-            let l1 = sd_segment(u, v, 0.49, 0.52, 0.69, 0.52) <= 0.032;
-            let l2 = sd_segment(u, v, 0.49, 0.66, 0.64, 0.66) <= 0.032;
-            if l1 || l2 {
-                [front[0], front[1], front[2], 0.9]
-            } else {
-                [0.0, 0.0, 0.0, 0.0]
-            }
-        } else if back_border {
-            [back[0], back[1], back[2], 0.95]
+    let front_fill = sd_rounded_box(u - 0.60, v - 0.60, 0.25, 0.28, 0.06);
+    let front_border = front_fill.abs() <= 0.055;
+    let back_border = sd_rounded_box(u - 0.39, v - 0.39, 0.25, 0.28, 0.06).abs() <= 0.052;
+    if front_border {
+        [front[0], front[1], front[2], 1.0]
+    } else if front_fill < -0.055 {
+        let l1 = sd_segment(u, v, 0.47, 0.52, 0.73, 0.52) <= 0.036;
+        let l2 = sd_segment(u, v, 0.47, 0.68, 0.67, 0.68) <= 0.036;
+        if l1 || l2 {
+            [front[0], front[1], front[2], 0.92]
         } else {
-            [0.0, 0.0, 0.0, 0.0]
+            [0.0; 4]
         }
-    })
+    } else if back_border {
+        [back[0], back[1], back[2], 0.95]
+    } else {
+        [0.0; 4]
+    }
 }
 
-pub fn folder_icon_png(size: u32) -> Vec<u8> {
+fn shader_folder(u: f32, v: f32) -> [f32; 4] {
     let body = hex_rgb(0xF59E0B);
     let tab = hex_rgb(0xFBBF24);
-    render_supersampled(size, |u, v| {
-        let tab_box = sd_rounded_box(u - 0.31, v - 0.30, 0.16, 0.10, 0.04) <= 0.0;
-        let main_box = sd_rounded_box(u - 0.50, v - 0.57, 0.36, 0.24, 0.06) <= 0.0;
-        if main_box {
-            let t = clamp01(1.0 - v) * 0.20;
-            [
-                body[0] * (1.0 - t) + tab[0] * t,
-                body[1] * (1.0 - t) + tab[1] * t,
-                body[2] * (1.0 - t) + tab[2] * t,
-                1.0,
-            ]
-        } else if tab_box {
-            [tab[0], tab[1], tab[2], 1.0]
-        } else {
-            [0.0, 0.0, 0.0, 0.0]
-        }
-    })
+    let tab_box = sd_rounded_box(u - 0.28, v - 0.25, 0.19, 0.11, 0.05) <= 0.0;
+    let main_box = sd_rounded_box(u - 0.50, v - 0.58, 0.41, 0.28, 0.07) <= 0.0;
+    if main_box {
+        let t = clamp01(1.0 - v) * 0.22;
+        [
+            body[0] * (1.0 - t) + tab[0] * t,
+            body[1] * (1.0 - t) + tab[1] * t,
+            body[2] * (1.0 - t) + tab[2] * t,
+            1.0,
+        ]
+    } else if tab_box {
+        [tab[0], tab[1], tab[2], 1.0]
+    } else {
+        [0.0; 4]
+    }
 }
 
-pub fn info_icon_png(size: u32) -> Vec<u8> {
+fn shader_info(u: f32, v: f32) -> [f32; 4] {
     let ring = hex_rgb(0x60A5FA);
     let fg = hex_rgb(0xDBEAFE);
-    render_supersampled(size, |u, v| {
-        let dx = u - 0.5;
-        let dy = v - 0.5;
-        let dist = (dx * dx + dy * dy).sqrt();
-        let dot = ((u - 0.5).powi(2) + (v - 0.33).powi(2)).sqrt() <= 0.065;
-        let stem = sd_segment(u, v, 0.5, 0.47, 0.5, 0.69) <= 0.055;
-        if dot || stem {
-            [fg[0], fg[1], fg[2], 1.0]
-        } else if (dist - 0.36).abs() <= 0.06 {
-            [ring[0], ring[1], ring[2], 1.0]
-        } else {
-            [0.0, 0.0, 0.0, 0.0]
-        }
-    })
+    let dist = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
+    let dot = ((u - 0.5).powi(2) + (v - 0.30).powi(2)).sqrt() <= 0.072;
+    let stem = sd_segment(u, v, 0.5, 0.46, 0.5, 0.72) <= 0.062;
+    if dot || stem {
+        [fg[0], fg[1], fg[2], 1.0]
+    } else if (dist - 0.41).abs() <= 0.062 {
+        [ring[0], ring[1], ring[2], 1.0]
+    } else {
+        [0.0; 4]
+    }
 }
 
-/// Returns a JSON bundle of hex-encoded RGBA PNG icons sent once to CE Lua during UI install.
+fn all_icon_rgba(size: u32) -> [(&'static str, Vec<u8>); 10] {
+    [
+        ("dot_green", render_supersampled_rgba(size, |u, v| shader_status_dot(u, v, 0x22C55E, 0xBBF7D0, 0x14532D))),
+        ("dot_amber", render_supersampled_rgba(size, |u, v| shader_status_dot(u, v, 0xF59E0B, 0xFEF08A, 0x78350F))),
+        ("dot_red", render_supersampled_rgba(size, |u, v| shader_status_dot(u, v, 0xEF4444, 0xFECACA, 0x7F1D1D))),
+        ("play", render_supersampled_rgba(size, shader_play)),
+        ("stop", render_supersampled_rgba(size, shader_stop)),
+        ("restart", render_supersampled_rgba(size, shader_restart)),
+        ("dashboard", render_supersampled_rgba(size, shader_dashboard)),
+        ("copy", render_supersampled_rgba(size, shader_copy)),
+        ("folder", render_supersampled_rgba(size, shader_folder)),
+        ("info", render_supersampled_rgba(size, shader_info)),
+    ]
+}
+
+/// Returns a JSON bundle of hex-encoded 24x24 RGBA PNG icons (for `TCEImage` status dot).
 pub fn build_icon_bundle_json() -> serde_json::Value {
-    serde_json::json!({
-        "dot_green": bytes_to_hex(&status_dot_png(16, 0x22C55E, 0xBBF7D0, 0x14532D)),
-        "dot_amber": bytes_to_hex(&status_dot_png(16, 0xF59E0B, 0xFEF08A, 0x78350F)),
-        "dot_red": bytes_to_hex(&status_dot_png(16, 0xEF4444, 0xFECACA, 0x7F1D1D)),
-        "play": bytes_to_hex(&play_icon_png(16)),
-        "stop": bytes_to_hex(&stop_icon_png(16)),
-        "restart": bytes_to_hex(&restart_icon_png(16)),
-        "dashboard": bytes_to_hex(&dashboard_icon_png(16)),
-        "copy": bytes_to_hex(&copy_icon_png(16)),
-        "folder": bytes_to_hex(&folder_icon_png(16)),
-        "info": bytes_to_hex(&info_icon_png(16)),
-    })
+    let mut map = serde_json::Map::new();
+    for (name, rgba) in all_icon_rgba(ICON_SIZE) {
+        map.insert(
+            name.to_string(),
+            serde_json::Value::String(bytes_to_hex(&encode_rgba_png(ICON_SIZE, ICON_SIZE, &rgba))),
+        );
+    }
+    serde_json::Value::Object(map)
 }
 
-/// Returns a JSON bundle of hex-encoded 16x16 32-bit BGRA BMP icons for Lazarus `TImageList` / `TMenuItem.Bitmap`.
+/// Returns a JSON bundle of hex-encoded 24x24 32-bit BGRA BMP icons (for Lazarus `TImageList` / `TMenuItem`).
 pub fn build_menu_bmp_bundle_json() -> serde_json::Value {
-    let dot_bmp = |core_hex: u32, hi_hex: u32, rim_hex: u32| {
-        let core = hex_rgb(core_hex);
-        let hi = hex_rgb(hi_hex);
-        let rim = hex_rgb(rim_hex);
-        bytes_to_hex(&encode_bgra_bmp32(
-            16,
-            16,
-            &render_supersampled_rgba(16, |u, v| {
-                let dx = u - 0.5;
-                let dy = v - 0.5;
-                let dist = (dx * dx + dy * dy).sqrt();
-                let glow_alpha = if dist <= 0.48 && dist > 0.34 {
-                    ((0.48 - dist) / 0.14) * 0.35
-                } else {
-                    0.0
-                };
-                if dist <= 0.35 {
-                    if dist >= 0.30 {
-                        let t = clamp01((dist - 0.30) / 0.05);
-                        return [
-                            core[0] * (1.0 - t * 0.45) + rim[0] * (t * 0.45),
-                            core[1] * (1.0 - t * 0.45) + rim[1] * (t * 0.45),
-                            core[2] * (1.0 - t * 0.45) + rim[2] * (t * 0.45),
-                            1.0,
-                        ];
-                    }
-                    let hx = u - 0.40;
-                    let hy = v - 0.36;
-                    let h = clamp01(1.0 - (hx * hx + hy * hy).sqrt() / 0.28).powf(2.0) * 0.65;
-                    [
-                        core[0] * (1.0 - h) + hi[0] * h,
-                        core[1] * (1.0 - h) + hi[1] * h,
-                        core[2] * (1.0 - h) + hi[2] * h,
-                        1.0,
-                    ]
-                } else if glow_alpha > 0.0 {
-                    [core[0], core[1], core[2], glow_alpha]
-                } else {
-                    [0.0, 0.0, 0.0, 0.0]
-                }
-            }),
-        ))
-    };
-
-    let make = |shader: &dyn Fn(f32, f32) -> [f32; 4]| {
-        bytes_to_hex(&encode_bgra_bmp32(16, 16, &render_supersampled_rgba(16, shader)))
-    };
-
-    serde_json::json!({
-        "dot_green": dot_bmp(0x22C55E, 0xBBF7D0, 0x14532D),
-        "dot_amber": dot_bmp(0xF59E0B, 0xFEF08A, 0x78350F),
-        "dot_red": dot_bmp(0xEF4444, 0xFECACA, 0x7F1D1D),
-        "play": make(&|u, v| {
-            let fg = hex_rgb(0x22C55E);
-            let hi = hex_rgb(0x86EFAC);
-            if sd_triangle(u, v, (0.28, 0.17), (0.80, 0.50), (0.28, 0.83)) <= 0.025 {
-                let t = clamp01(1.0 - v);
-                [fg[0]*(0.88+0.12*t)+hi[0]*(0.18*t), fg[1]*(0.88+0.12*t)+hi[1]*(0.18*t), fg[2]*(0.88+0.12*t)+hi[2]*(0.18*t), 1.0]
-            } else { [0.0; 4] }
-        }),
-        "stop": make(&|u, v| {
-            let fg = hex_rgb(0xEF4444);
-            let hi = hex_rgb(0xFCA5A5);
-            if sd_rounded_box(u - 0.5, v - 0.5, 0.27, 0.27, 0.08) <= 0.0 {
-                let t = clamp01(1.0 - v) * 0.22;
-                [fg[0]*(1.0-t)+hi[0]*t, fg[1]*(1.0-t)+hi[1]*t, fg[2]*(1.0-t)+hi[2]*t, 1.0]
-            } else { [0.0; 4] }
-        }),
-        "restart": make(&|u, v| {
-            let fg = hex_rgb(0x38BDF8);
-            let dx = u - 0.5;
-            let dy = v - 0.5;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let angle = dy.atan2(dx);
-            let in_gap = angle > -0.85 && angle < -0.15;
-            if (!in_gap && (dist - 0.28).abs() <= 0.068)
-                || sd_triangle(u, v, (0.58, 0.09), (0.81, 0.30), (0.56, 0.34)) <= 0.01
-            { [fg[0], fg[1], fg[2], 1.0] } else { [0.0; 4] }
-        }),
-        "dashboard": make(&|u, v| {
-            let c1 = hex_rgb(0x818CF8);
-            let c2 = hex_rgb(0x38BDF8);
-            let tl = sd_rounded_box(u - 0.30, v - 0.30, 0.16, 0.16, 0.05) <= 0.0;
-            let tr = sd_rounded_box(u - 0.70, v - 0.30, 0.16, 0.16, 0.05) <= 0.0;
-            let bl = sd_rounded_box(u - 0.30, v - 0.70, 0.16, 0.16, 0.05) <= 0.0;
-            let br = sd_rounded_box(u - 0.70, v - 0.70, 0.16, 0.16, 0.05) <= 0.0;
-            if tl || br { [c1[0], c1[1], c1[2], 1.0] }
-            else if tr || bl { [c2[0], c2[1], c2[2], 1.0] }
-            else { [0.0; 4] }
-        }),
-        "copy": make(&|u, v| {
-            let back = hex_rgb(0x94A3B8);
-            let front = hex_rgb(0xE2E8F0);
-            let front_fill = sd_rounded_box(u - 0.59, v - 0.59, 0.21, 0.24, 0.05);
-            let front_border = front_fill.abs() <= 0.055;
-            let back_border = sd_rounded_box(u - 0.41, v - 0.41, 0.21, 0.24, 0.05).abs() <= 0.052;
-            if front_border { [front[0], front[1], front[2], 1.0] }
-            else if front_fill < -0.055 {
-                let l1 = sd_segment(u, v, 0.49, 0.52, 0.69, 0.52) <= 0.032;
-                let l2 = sd_segment(u, v, 0.49, 0.66, 0.64, 0.66) <= 0.032;
-                if l1 || l2 { [front[0], front[1], front[2], 0.9] } else { [0.0; 4] }
-            } else if back_border { [back[0], back[1], back[2], 0.95] }
-            else { [0.0; 4] }
-        }),
-        "folder": make(&|u, v| {
-            let body = hex_rgb(0xF59E0B);
-            let tab = hex_rgb(0xFBBF24);
-            if sd_rounded_box(u - 0.50, v - 0.57, 0.36, 0.24, 0.06) <= 0.0 {
-                let t = clamp01(1.0 - v) * 0.20;
-                [body[0]*(1.0-t)+tab[0]*t, body[1]*(1.0-t)+tab[1]*t, body[2]*(1.0-t)+tab[2]*t, 1.0]
-            } else if sd_rounded_box(u - 0.31, v - 0.30, 0.16, 0.10, 0.04) <= 0.0 {
-                [tab[0], tab[1], tab[2], 1.0]
-            } else { [0.0; 4] }
-        }),
-        "info": make(&|u, v| {
-            let ring = hex_rgb(0x60A5FA);
-            let fg = hex_rgb(0xDBEAFE);
-            let dist = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
-            let dot = ((u - 0.5).powi(2) + (v - 0.33).powi(2)).sqrt() <= 0.065;
-            let stem = sd_segment(u, v, 0.5, 0.47, 0.5, 0.69) <= 0.055;
-            if dot || stem { [fg[0], fg[1], fg[2], 1.0] }
-            else if (dist - 0.36).abs() <= 0.06 { [ring[0], ring[1], ring[2], 1.0] }
-            else { [0.0; 4] }
-        }),
-    })
+    let mut map = serde_json::Map::new();
+    for (name, rgba) in all_icon_rgba(ICON_SIZE) {
+        map.insert(
+            name.to_string(),
+            serde_json::Value::String(bytes_to_hex(&encode_bgra_bmp32(ICON_SIZE, ICON_SIZE, &rgba))),
+        );
+    }
+    serde_json::Value::Object(map)
 }
 
 #[cfg(test)]
@@ -613,22 +475,18 @@ mod tests {
     }
 
     #[test]
-    fn test_all_embedded_icons_are_valid_rgba_pngs() {
-        verify_png(&status_dot_png(16, 0x22C55E, 0xBBF7D0, 0x14532D), 16, 16);
-        verify_png(&status_dot_png(16, 0xF59E0B, 0xFEF08A, 0x78350F), 16, 16);
-        verify_png(&status_dot_png(16, 0xEF4444, 0xFECACA, 0x7F1D1D), 16, 16);
-        verify_png(&play_icon_png(16), 16, 16);
-        verify_png(&stop_icon_png(16), 16, 16);
-        verify_png(&restart_icon_png(16), 16, 16);
-        verify_png(&dashboard_icon_png(16), 16, 16);
-        verify_png(&copy_icon_png(16), 16, 16);
-        verify_png(&folder_icon_png(16), 16, 16);
-        verify_png(&info_icon_png(16), 16, 16);
+    fn test_all_embedded_icons_are_valid_24x24_pngs_and_bmp32() {
+        for (_name, rgba) in all_icon_rgba(ICON_SIZE) {
+            let png = encode_rgba_png(ICON_SIZE, ICON_SIZE, &rgba);
+            verify_png(&png, ICON_SIZE, ICON_SIZE);
 
-        let bmp = encode_bgra_bmp32(16, 16, &render_supersampled_rgba(16, |_, _| [0.1, 0.8, 0.4, 1.0]));
-        assert_eq!(&bmp[0..2], b"BM");
-        assert_eq!(bmp.len(), 14 + 108 + 16 * 16 * 4);
-        assert_eq!(u32::from_le_bytes(bmp[14..18].try_into().unwrap()), 108);
-        assert_eq!(u16::from_le_bytes(bmp[28..30].try_into().unwrap()), 32);
+            let bmp = encode_bgra_bmp32(ICON_SIZE, ICON_SIZE, &rgba);
+            assert_eq!(&bmp[0..2], b"BM");
+            assert_eq!(bmp.len(), 14 + 108 + (ICON_SIZE * ICON_SIZE * 4) as usize);
+            assert_eq!(u32::from_le_bytes(bmp[14..18].try_into().unwrap()), 108);
+            assert_eq!(u32::from_le_bytes(bmp[18..22].try_into().unwrap()), ICON_SIZE);
+            assert_eq!(u32::from_le_bytes(bmp[22..26].try_into().unwrap()), ICON_SIZE);
+            assert_eq!(u16::from_le_bytes(bmp[28..30].try_into().unwrap()), 32);
+        }
     }
 }

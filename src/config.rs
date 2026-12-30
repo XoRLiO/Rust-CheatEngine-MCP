@@ -22,6 +22,8 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub auto_port_fallback: bool,
     pub auto_start: bool,
+    #[serde(default = "default_true")]
+    pub auto_start_on_attach: bool,
     pub profile: Profile,
     pub toolset: Vec<String>,
     pub allow_shell: bool,
@@ -36,6 +38,7 @@ impl Default for Config {
             port: 8765,
             auto_port_fallback: true,
             auto_start: true,
+            auto_start_on_attach: true,
             profile: Profile::Full,
             toolset: vec!["all".to_string()],
             allow_shell: true,
@@ -105,6 +108,7 @@ mod tests {
         assert_eq!(cfg.profile, Profile::Full);
         assert!(cfg.allow_shell);
         assert!(cfg.auto_port_fallback);
+        assert!(cfg.auto_start_on_attach);
         assert_eq!(cfg.port, 8765);
         assert_eq!(cfg.toolset, vec!["all".to_string()]);
 
@@ -115,6 +119,7 @@ mod tests {
             port: 9123,
             auto_port_fallback: false,
             auto_start: false,
+            auto_start_on_attach: false,
             profile: Profile::Analysis,
             toolset: vec!["minimal".to_string(), "unreal".to_string()],
             allow_shell: false,

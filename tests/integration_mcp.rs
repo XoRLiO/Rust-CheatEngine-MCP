@@ -15,6 +15,7 @@ fn test_app(profile: Profile, allow_shell: bool) -> (Arc<AppState>, axum::Router
         port: 8765,
         auto_port_fallback: true,
         auto_start: true,
+        auto_start_on_attach: true,
         profile,
         toolset: vec!["all".to_string()],
         allow_shell,

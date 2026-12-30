@@ -46,6 +46,7 @@ struct ConfigPatch {
     port: Option<u16>,
     auto_port_fallback: Option<bool>,
     auto_start: Option<bool>,
+    auto_start_on_attach: Option<bool>,
     profile: Option<Profile>,
     toolset: Option<Vec<String>>,
     allow_shell: Option<bool>,
@@ -348,6 +349,9 @@ async fn ui_update_config(
         }
         if let Some(a) = patch.auto_start {
             cfg.auto_start = a;
+        }
+        if let Some(aa) = patch.auto_start_on_attach {
+            cfg.auto_start_on_attach = aa;
         }
         if let Some(prof) = patch.profile {
             cfg.profile = prof;
