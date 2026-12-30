@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Rust-CheatEngine-MCP Dashboard</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #2a313c;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #3fb950;
+      --danger: #f85149;
+      --link: #58a6ff;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 24px;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; border-bottom: 1px solid var(--border); padding-bottom: 14px; }
+    header h1 { margin: 0; font-size: 20px; }
+    header a { color: var(--link); text-decoration: none; font-size: 13px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 20px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+    .card h3 { margin: 0 0 8px 0; font-size: 12px; text-transform: uppercase; color: var(--muted); letter-spacing: .04em; }
+    .val { font-family: var(--mono); font-size: 16px; }
+    .ok { color: var(--accent); }
+    .err { color: var(--danger); }
+    button {
+      background: #21262d; color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 7px 12px; cursor: pointer; font-size: 13px; margin-right: 6px;
+    }
+    button:hover { background: #30363d; }
+    button.primary { background: #238636; border-color: #2ea043; }
+    select, input[type="text"], input[type="number"] {
+      background: #0d1117; color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 6px 10px; font-size: 13px;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 10px 0; }
+    #logs {
+      font-family: var(--mono); font-size: 12px; max-height: 320px; overflow-y: auto;
+      background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 10px;
+    }
+    .log-line { padding: 3px 0; border-bottom: 1px solid #1f242c; display: flex; gap: 12px; }
+    .log-tool { color: var(--link); min-width: 180px; }
+    .log-ms { color: var(--muted); min-width: 60px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Rust-CheatEngine-MCP <span id="ver" style="color:var(--muted);font-size:13px"></span></h1>
+    <div>
+      <a href="https://xorlio.net" target="_blank" rel="noopener">XoRLiO &middot; xorlio.net</a>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="card"><h3>Server Status</h3><div id="status" class="val">Loading...</div></div>
+    <div class="card"><h3>Attached PID</h3><div id="pid" class="val">—</div></div>
+    <div class="card"><h3>MCP Endpoint</h3><div id="mcpUrl" class="val" style="font-size:13px">—</div></div>
+    <div class="card"><h3>Security Profile</h3><div id="prof" class="val">—</div></div>
+  </div>
+
+  <div class="card" style="margin-bottom:20px">
+    <h3>Quick Copy</h3>
+    <div class="row">
+      <button onclick="copyText(state.mcp_url)">Copy MCP URL</button>
+      <button onclick="copyClientConfig('claude')">Copy Claude / Cursor JSON</button>
+      <button onclick="copyClientConfig('sse')">Copy Legacy SSE URL</button>
+      <span id="copyHint" style="color:var(--accent);font-size:12px"></span>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:20px">
+    <h3>Settings</h3>
+    <div class="row">
+      <label>Profile:
+        <select id="selProfile">
+          <option value="readonly">readonly</option>
+          <option value="analysis">analysis</option>
+          <option value="patch">patch</option>
+          <option value="full">full</option>
+        </select>
+      </label>
+      <label>Toolset:
+        <select id="selToolset">
+          <option value="all">all</option>
+          <option value="minimal">minimal</option>
+          <option value="reverse">reverse</option>
+          <option value="unity">unity</option>
+          <option value="unreal">unreal</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="chkShell"> allow_shell</label>
+      <button class="primary" onclick="saveConfig()">Save Settings</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <h3 style="margin:0">Live AI Request Log</h3>
+      <button onclick="document.getElementById('logs').innerHTML=''">Clear</button>
+    </div>
+    <div id="logs"></div>
+  </div>
+
+  <script>
+    let state = {};
+    async function loadStatus() {
+      const r = await fetch('/ui/api/status');
+      if (!r.ok) { document.getElementById('status').textContent = 'Unauthorized'; return; }
+      state = await r.json();
+      document.getElementById('ver').textContent = 'v' + state.version;
+      document.getElementById('status').innerHTML = state.running ? '<span class="ok">Running</span>' : '<span class="err">Stopped</span>';
+      document.getElementById('pid').textContent = state.attached_pid ? state.attached_pid : 'None';
+      document.getElementById('mcpUrl').textContent = state.mcp_url;
+      document.getElementById('prof').textContent = state.config.profile + (state.config.allow_shell ? ' +shell' : '');
+      document.getElementById('selProfile').value = state.config.profile;
+      document.getElementById('selToolset').value = (state.config.toolset && state.config.toolset[0]) || 'all';
+      document.getElementById('chkShell').checked = !!state.config.allow_shell;
+    }
+    async function saveConfig() {
+      const body = {
+        profile: document.getElementById('selProfile').value,
+        toolset: [document.getElementById('selToolset').value],
+        allow_shell: document.getElementById('chkShell').checked
+      };
+      const r = await fetch('/ui/api/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (r.ok) { await loadStatus(); flash('Saved'); }
+    }
+    function appendLog(ev) {
+      const el = document.getElementById('logs');
+      const row = document.createElement('div');
+      row.className = 'log-line';
+      const cls = ev.ok ? 'ok' : 'err';
+      row.innerHTML = `<span class="${cls}">${ev.ok ? 'OK' : 'ERR'}</span>`
+        + `<span class="log-tool">${ev.tool}</span>`
+        + `<span class="log-ms">${ev.duration_ms}ms</span>`
+        + `<span>${ev.error_code ? ev.error_code + ': ' + (ev.message || '') : ''}</span>`;
+      el.prepend(row);
+    }
+    function flash(msg) {
+      const h = document.getElementById('copyHint');
+      h.textContent = msg;
+      setTimeout(() => h.textContent = '', 1800);
+    }
+    function copyText(t) { navigator.clipboard.writeText(t || ''); flash('Copied!'); }
+    function copyClientConfig(kind) {
+      if (kind === 'sse') return copyText(state.sse_url);
+      copyText(JSON.stringify({ mcpServers: { "cheat-engine": { url: state.mcp_url } } }, null, 2));
+    }
+    async function init() {
+      await loadStatus();
+      const lr = await fetch('/ui/api/logs');
+      if (lr.ok) (await lr.json()).forEach(appendLog);
+      const es = new EventSource('/ui/events');
+      es.onmessage = (m) => {
+        try {
+          const d = JSON.parse(m.data);
+          if (d.type === 'tool_call') appendLog(d);
+          else if (d.type === 'config_updated') loadStatus();
+        } catch {}
+      };
+      setInterval(loadStatus, 3000);
+    }
+    init();
+  </script>
+</body>
+</html>

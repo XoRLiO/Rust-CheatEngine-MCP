@@ -21,7 +21,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 futures-util = "0.3"
 tokio-stream = { version = "0.1", features = ["sync"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
