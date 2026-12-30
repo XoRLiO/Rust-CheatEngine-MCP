@@ -583,7 +583,7 @@ fn summarize_tool_call(_tool: &str, args: &Value, res: &Value) -> String {
         ] {
             if let Some(v) = obj.get(key) {
                 let txt = match v {
-                    Value::String(s) if !s.trim().is_empty() => truncate_inline(s.trim(), 28),
+                    Value::String(s) if !s.trim().is_empty() => truncate_inline(s.trim(), 120),
                     Value::Number(n) => n.to_string(),
                     _ => continue,
                 };
@@ -673,7 +673,7 @@ fn summarize_tool_call(_tool: &str, args: &Value, res: &Value) -> String {
         (true, false) => right,
         (true, true) => "OK".to_string(),
     };
-    truncate_inline(&combined, 120)
+    truncate_inline(&combined, 280)
 }
 
 async fn execute_single_tool(

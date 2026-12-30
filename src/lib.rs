@@ -147,6 +147,7 @@ fn call_ui_on_main_thread(state: &AppState, method: &str, params_json: &str) {
 fn install_ce_ui(rt: &PluginRuntime) {
     let payload = serde_json::json!({
         "icons": icons::build_icon_bundle_json(),
+        "bmp_icons": icons::build_menu_bmp_bundle_json(),
         "status": rt.state.health_snapshot(),
     });
     call_ui_on_main_thread(&rt.state, "ui_install", &payload.to_string());

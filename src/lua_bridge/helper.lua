@@ -1859,6 +1859,9 @@ end
 local ui_state = {
     installed = false,
     icons = {},
+    bmp_icons = {},
+    image_list = nil,
+    icon_indices = {},
     dot = nil,
     timer = nil,
     menu_parent = nil,
@@ -1867,6 +1870,17 @@ local ui_state = {
     last_dot_key = nil,
     last_status_running = false,
 }
+
+local function find_menu_index(parent, item)
+    if not parent or not item then return -1 end
+    local count = parent.Count or 0
+    for i = 0, count - 1 do
+        if parent.Item[i] == item then
+            return i
+        end
+    end
+    return -1
+end
 
 local function hex_to_bytes_table(hex)
     if type(hex) ~= "string" or #hex < 2 then return nil end
@@ -1923,8 +1937,107 @@ local function draw_fallback_dot_on_image(img, color_rgb)
     end)
 end
 
+local function load_bmp_from_hex(hex)
+    if type(hex) ~= "string" or #hex < 54 or not createMemoryStream or not createBitmap then
+        return nil
+    end
+    local bytes = hex_to_bytes_table(hex)
+    if not bytes or #bytes < 54 then return nil end
+    local ok, bmp = pcall(function()
+        local ms = createMemoryStream()
+        ms.write(bytes, #bytes)
+        ms.Position = 0
+        local b = createBitmap(16, 16)
+        b.loadFromStream(ms)
+        ms.destroy()
+        return b
+    end)
+    if ok and bmp and bmp.Width > 0 and bmp.Height > 0 then
+        return bmp
+    end
+    if ok and bmp then
+        pcall(function() bmp.destroy() end)
+    end
+    return nil
+end
+
+local function load_icon_into_image_list(il, icon_key)
+    local hex_bmp = ui_state.bmp_icons[icon_key]
+    if hex_bmp then
+        local bmp = load_bmp_from_hex(hex_bmp)
+        if bmp then
+            local ok, idx = pcall(function()
+                return il.add(bmp, nil)
+            end)
+            pcall(function() bmp.destroy() end)
+            if ok and type(idx) == "number" and idx >= 0 then
+                return idx
+            end
+        end
+    end
+    local hex_png = ui_state.icons[icon_key]
+    if hex_png and createPicture then
+        local ok, idx = pcall(function()
+            local pic = createPicture()
+            local added = -1
+            if load_png_into_picture(pic, hex_png) and pic.Bitmap and pic.Bitmap.Width > 0 then
+                added = il.add(pic.Bitmap, nil)
+            end
+            pic.destroy()
+            return added
+        end)
+        if ok and type(idx) == "number" and idx >= 0 then
+            return idx
+        end
+    end
+    return -1
+end
+
+local function ensure_menu_image_list(parent)
+    if ui_state.image_list then return ui_state.image_list end
+    if not parent or not createImageList then return nil end
+    local ok, il = pcall(function()
+        local mf = getMainForm and getMainForm() or nil
+        local list = createImageList(mf)
+        list.Width = 16
+        list.Height = 16
+        pcall(function() list.Masked = false end)
+        pcall(function() list.ColorDepth = 6 end) -- cd32Bit
+        parent.SubMenuImages = list
+        return list
+    end)
+    if not ok or not il then return nil end
+    ui_state.image_list = il
+    ui_state.icon_indices = {}
+    local keys = { "dot_green", "dot_amber", "dot_red", "play", "stop", "restart", "dashboard", "copy", "folder", "info" }
+    for _, k in ipairs(keys) do
+        local idx = load_icon_into_image_list(il, k)
+        if idx >= 0 then
+            ui_state.icon_indices[k] = idx
+        end
+    end
+    return il
+end
+
 local function set_menu_item_icon(item, icon_key)
     if not item then return end
+    -- Prefer SubMenuImages TImageList (native dark-mode-safe menu icons in CE 7.5/7.6/7.7+)
+    local idx = ui_state.icon_indices[icon_key]
+    if type(idx) == "number" and idx >= 0 and ui_state.image_list then
+        pcall(function() item.ImageIndex = idx end)
+        return
+    end
+    -- Fallback: direct 32-bit BMP on TMenuItem.Bitmap
+    local hex_bmp = ui_state.bmp_icons[icon_key]
+    if hex_bmp then
+        local bmp = load_bmp_from_hex(hex_bmp)
+        if bmp then
+            pcall(function() item.Bitmap.assign(bmp) end)
+            pcall(function() bmp.destroy() end)
+            return
+        end
+    end
+    -- Last resort: PNG stream fallback
     local hex = ui_state.icons[icon_key]
     if not hex then return end
     pcall(function()
@@ -2044,10 +2157,25 @@ local function cleanup_ui()
     end
     for _, mi in ipairs(ui_state.extras) do
         pcall(function()
-            if mi.Parent then mi.Parent.delete(mi.Parent.indexOf(mi)) end
+            if mi.Parent then
+                local idx = find_menu_index(mi.Parent, mi)
+                if idx >= 0 then mi.Parent.delete(idx) end
+            end
             mi.destroy()
         end)
     end
+    if ui_state.menu_parent and ui_state.image_list then
+        pcall(function()
+            if ui_state.menu_parent.SubMenuImages == ui_state.image_list then
+                ui_state.menu_parent.SubMenuImages = nil
+            end
+        end)
+    end
+    if ui_state.image_list then
+        pcall(function() ui_state.image_list.destroy() end)
+        ui_state.image_list = nil
+    end
+    ui_state.icon_indices = {}
     ui_state.extras = {}
     ui_state.items = {}
     ui_state.menu_parent = nil
@@ -2120,10 +2248,21 @@ local function apply_ui_status(status)
     if ui_state.dot then
         pcall(function()
             if ui_state.last_dot_key ~= dot_key then
-                local hex = ui_state.icons[dot_key]
                 local loaded = false
-                if hex and ui_state.dot.Picture then
-                    loaded = load_png_into_picture(ui_state.dot.Picture, hex)
+                local hex_bmp = ui_state.bmp_icons[dot_key]
+                if hex_bmp then
+                    local bmp = load_bmp_from_hex(hex_bmp)
+                    if bmp then
+                        ui_state.dot.Picture.Bitmap.assign(bmp)
+                        bmp.destroy()
+                        loaded = true
+                    end
+                end
+                if not loaded then
+                    local hex = ui_state.icons[dot_key]
+                    if hex and ui_state.dot.Picture then
+                        loaded = load_png_into_picture(ui_state.dot.Picture, hex)
+                    end
                 end
                 if loaded then
                     ui_state.dot.Stretch = true
@@ -2198,6 +2337,9 @@ handlers.ui_install = function(params)
     if type(params) == "table" and type(params.icons) == "table" then
         ui_state.icons = params.icons
     end
+    if type(params) == "table" and type(params.bmp_icons) == "table" then
+        ui_state.bmp_icons = params.bmp_icons
+    end
     local mf = getMainForm and getMainForm() or nil
     if not mf then
         return { success = false, error_code = "INTERNAL_ERROR", error = "MainForm unavailable" }
@@ -2249,8 +2391,10 @@ handlers.ui_install = function(params)
         ui_state.items.restart = mi_restart
         ui_state.items.open_logs = mi_logs
 
-        -- Insert header, separators, and about link around our items
-        local idx = parent.indexOf(mi_start)
+        ensure_menu_image_list(parent)
+
+        -- Insert header, separators, and about link around our items (CE TMenuItem has no indexOf!)
+        local idx = find_menu_index(parent, mi_start)
         if idx >= 0 then
             local header = make_extra_menu_item(parent, "MCP: Initializing...", false, nil)
             local sep1 = make_extra_menu_item(parent, "-", true, nil)
@@ -2259,13 +2403,13 @@ handlers.ui_install = function(params)
             ui_state.items.status_header = header
 
             local sep2_anchor = mi_logs or mi_restart or mi_copy or mi_dash or mi_start
-            local after_idx = parent.indexOf(sep2_anchor)
-            if mi_logs then
+            local after_idx = find_menu_index(parent, sep2_anchor)
+            if mi_logs and after_idx >= 0 then
                 local sep2 = make_extra_menu_item(parent, "-", true, nil)
                 parent.insert(after_idx, sep2)
-                after_idx = parent.indexOf(mi_logs) + 1
+                after_idx = find_menu_index(parent, mi_logs) + 1
             else
-                after_idx = after_idx + 1
+                after_idx = (after_idx >= 0 and after_idx or (parent.Count - 1)) + 1
             end
             local about = make_extra_menu_item(parent, "About — XoRLiO (xorlio.net)", true, function()
                 if shellExecute then
