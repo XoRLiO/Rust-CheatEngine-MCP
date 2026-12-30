@@ -1,6 +1,8 @@
 pub mod ce_sdk;
 pub mod config;
 pub mod error;
+pub mod jobs;
+pub mod journal;
 pub mod lua_bridge;
 pub mod mcp;
 pub mod policy;
@@ -112,12 +114,14 @@ fn start_http_server(rt: &PluginRuntime) -> bool {
             log_line(&format!(
                 "[INFO] MCP server listening on http://127.0.0.1:{actual_port}/mcp"
             ));
+            let _pid_watcher = state.spawn_pid_watcher();
             let app = mcp::http::build_router(state.clone(), registry);
             let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
                     let _ = shutdown_rx.await;
                 })
                 .await;
+            state.jobs.cancel_all();
             *state.server_running.write().unwrap_or_else(|e| e.into_inner()) = false;
             log_line("[INFO] MCP server stopped");
         });
@@ -171,6 +175,7 @@ fn stop_http_server(rt: &PluginRuntime) {
 }
 
 fn teardown_runtime(rt: &PluginRuntime) {
+    rt.state.jobs.cancel_all();
     stop_http_server(rt);
     rt.state.lua.shutdown();
     if let Some(ef) = ce_sdk::get_exported()
