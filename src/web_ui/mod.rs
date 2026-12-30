@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::watch;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
@@ -160,19 +161,25 @@ fn check_state_changing_headers(headers: &HeaderMap) -> bool {
 }
 
 fn has_valid_session_cookie(state: &AppState, headers: &HeaderMap) -> bool {
-    let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-    for part in cookie_hdr.split(';') {
-        let mut kv = part.trim().splitn(2, '=');
-        if let (Some(k), Some(v)) = (kv.next(), kv.next())
-            && k == SESSION_COOKIE_NAME
-            && constant_time_eq(v.as_bytes(), state.session_token.as_bytes())
-        {
-            return true;
+    for hdr_val in headers.get_all(header::COOKIE) {
+        let Ok(cookie_hdr) = hdr_val.to_str() else {
+            continue;
+        };
+        for part in cookie_hdr.split(';') {
+            let mut kv = part.trim().splitn(2, '=');
+            if let (Some(k), Some(v)) = (kv.next(), kv.next())
+                && k == SESSION_COOKIE_NAME
+                && constant_time_eq(v.as_bytes(), state.session_token.as_bytes())
+            {
+                return true;
+            }
         }
     }
     false
+}
+
+fn has_valid_session_token(state: &AppState, token: Option<&str>) -> bool {
+    token.is_some_and(|tok| constant_time_eq(tok.as_bytes(), state.session_token.as_bytes()))
 }
 
 fn apply_ui_security_headers(resp: &mut Response) {
@@ -350,24 +357,50 @@ async fn ui_logs(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
     Json(logs).into_response()
 }
 
-async fn ui_events(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if !check_host_and_origin(&headers) || !has_valid_session_cookie(&state, &headers) {
+async fn ui_events(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<UiQuery>,
+) -> Response {
+    if !check_host_and_origin(&headers)
+        || (!has_valid_session_cookie(&state, &headers)
+            && !has_valid_session_token(&state, q.token.as_deref()))
+    {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
     let rx = state.ui_events.subscribe();
     let shutdown_rx = state.shutdown_tx.subscribe();
+    let initial = tokio_stream::once(Ok::<Event, Infallible>(
+        Event::default()
+            .event("connected")
+            .data(r#"{"type":"connected"}"#),
+    ));
+    let live = BroadcastStream::new(rx).filter_map(|msg| match msg {
+        Ok(ev) => serde_json::to_string(&ev)
+            .ok()
+            .map(|data| Ok::<Event, Infallible>(Event::default().data(data))),
+        Err(_) => None,
+    });
     let stream = futures_util::StreamExt::take_until(
-        BroadcastStream::new(rx).filter_map(|msg| match msg {
-            Ok(ev) => serde_json::to_string(&ev)
-                .ok()
-                .map(|data| Ok::<Event, Infallible>(Event::default().data(data))),
-            Err(_) => None,
-        }),
+        initial.chain(live),
         wait_for_shutdown(shutdown_rx),
     );
-    Sse::new(stream)
-        .keep_alive(KeepAlive::default())
-        .into_response()
+    let mut resp = Sse::new(stream)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(10))
+                .text("ping"),
+        )
+        .into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    resp
 }
 
 async fn ui_kb_get(

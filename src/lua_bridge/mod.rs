@@ -412,5 +412,14 @@ mod tests {
     fn test_embedded_helper_lua_is_isolated() {
         assert!(EMBEDDED_HELPER_LUA.contains("__ce_mcp_internal"));
         assert!(EMBEDDED_HELPER_LUA.contains("function M.dispatch"));
+        assert!(EMBEDDED_HELPER_LUA.contains("dbvm_initialized"));
+        assert!(EMBEDDED_HELPER_LUA.contains("dbk_initialized"));
+        assert!(EMBEDDED_HELPER_LUA.contains("with_no_modal_dialogs"));
+        assert!(EMBEDDED_HELPER_LUA.contains("v.symbolname"));
+        assert!(EMBEDDED_HELPER_LUA.contains("generateAOBInjectionScript"));
+        assert!(EMBEDDED_HELPER_LUA.contains("generateCodeInjectionScript"));
+        assert!(EMBEDDED_HELPER_LUA.contains("aa_disable_infos"));
+        assert!(EMBEDDED_HELPER_LUA.contains("enableWindowsSymbols"));
+        assert!(EMBEDDED_HELPER_LUA.contains("enableKernelSymbols"));
     }
 }

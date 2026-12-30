@@ -9,7 +9,7 @@ use crate::tools::unreal::UeContext;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, watch};
@@ -18,6 +18,8 @@ pub type PidChangeHook = Arc<dyn Fn(Option<u32>, Option<u32>) + Send + Sync>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestLogEvent {
+    #[serde(default)]
+    pub id: u64,
     pub timestamp_ms: u64,
     pub tool: String,
     pub duration_ms: u64,
@@ -73,6 +75,7 @@ pub struct AppState {
     pub ui_events: broadcast::Sender<UiEvent>,
     pub mcp_notifications: broadcast::Sender<String>,
     pub recent_logs: Mutex<VecDeque<RequestLogEvent>>,
+    next_log_id: AtomicU64,
     pub server_running: RwLock<bool>,
     pub bound_port: AtomicU16,
     pub shutdown_tx: watch::Sender<bool>,
@@ -117,6 +120,7 @@ impl AppState {
             ui_events,
             mcp_notifications,
             recent_logs: Mutex::new(VecDeque::with_capacity(200)),
+            next_log_id: AtomicU64::new(1),
             server_running: RwLock::new(false),
             bound_port: AtomicU16::new(initial_port),
             shutdown_tx,
@@ -125,7 +129,10 @@ impl AppState {
         })
     }
 
-    pub fn record_tool_log(&self, event: RequestLogEvent) {
+    pub fn record_tool_log(&self, mut event: RequestLogEvent) {
+        if event.id == 0 {
+            event.id = self.next_log_id.fetch_add(1, Ordering::Relaxed);
+        }
         {
             let mut logs = self.recent_logs.lock().unwrap_or_else(|e| e.into_inner());
             if logs.len() >= 200 {

@@ -584,6 +584,7 @@ async fn execute_single_tool(
     let start = Instant::now();
     if let Err(err) = PolicyEngine::check(name, tool.tier, &cfg) {
         state.record_tool_log(RequestLogEvent {
+            id: 0,
             timestamp_ms: now_ms(),
             tool: name.to_string(),
             duration_ms: start.elapsed().as_millis() as u64,
@@ -598,6 +599,7 @@ async fn execute_single_tool(
     let duration_ms = start.elapsed().as_millis() as u64;
     match &res {
         Ok(_) => state.record_tool_log(RequestLogEvent {
+            id: 0,
             timestamp_ms: now_ms(),
             tool: name.to_string(),
             duration_ms,
@@ -606,6 +608,7 @@ async fn execute_single_tool(
             message: None,
         }),
         Err(err) => state.record_tool_log(RequestLogEvent {
+            id: 0,
             timestamp_ms: now_ms(),
             tool: name.to_string(),
             duration_ms,

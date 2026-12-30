@@ -328,33 +328,59 @@ fn find_containing_module(mods: &[ModuleEntry], addr: u64) -> Option<&ModuleEntr
         .find(|m| addr >= m.base && addr < m.base.saturating_add(m.size as u64))
 }
 
-fn count_pattern_matches(buf: &[u8], pat: &[Option<u8>], stop_at: usize) -> usize {
-    if pat.is_empty() || buf.len() < pat.len() {
+/// Reads a large memory range (e.g. an entire 46+ MiB module or executable section)
+/// in bounded 4 MiB chunks with overlap so pattern scans never truncate at the 16 MiB
+/// single-read cap and skip unreadable guard pages gracefully.
+pub(crate) fn read_range_chunks(
+    mem: &dyn MemoryBackend,
+    base: u64,
+    total_size: usize,
+    chunk_size: usize,
+    overlap: usize,
+) -> Vec<(u64, Vec<u8>)> {
+    const MAX_SCAN_MODULE_BYTES: usize = 512 * 1024 * 1024;
+    let capped = total_size.min(MAX_SCAN_MODULE_BYTES);
+    let step_max = chunk_size.max(4096);
+    let mut chunks = Vec::new();
+    let mut offset = 0usize;
+    while offset < capped {
+        let len = (capped - offset).min(step_max);
+        let va = base.saturating_add(offset as u64);
+        if let Ok(buf) = mem.read_bytes(va, len)
+            && !buf.is_empty()
+        {
+            chunks.push((va, buf));
+        }
+        if offset + len >= capped {
+            break;
+        }
+        offset += len.saturating_sub(overlap).max(1);
+    }
+    chunks
+}
+
+pub(crate) fn count_pattern_matches_in_chunks(
+    chunks: &[(u64, Vec<u8>)],
+    pat: &[Option<u8>],
+    stop_at: usize,
+) -> usize {
+    if pat.is_empty() || stop_at == 0 {
         return 0;
     }
-    let anchor_idx = pat.iter().position(|b| b.is_some());
-    let limit = buf.len() - pat.len();
-    let mut count = 0usize;
-    match anchor_idx {
-        Some(idx) => {
-            let anchor = pat[idx].unwrap();
-            for pos in 0..=limit {
-                if buf[pos + idx] == anchor
-                    && pat
-                        .iter()
-                        .enumerate()
-                        .all(|(j, want)| want.is_none_or(|b| buf[pos + j] == b))
-                {
-                    count += 1;
-                    if count >= stop_at {
-                        return count;
-                    }
-                }
-            }
-            count
+    let mut seen = BTreeSet::new();
+    for (base_va, buf) in chunks {
+        let rem = stop_at.saturating_sub(seen.len());
+        if rem == 0 {
+            break;
         }
-        None => (limit + 1).min(stop_at),
+        for rel in crate::tools::scanner::aob_scan_buffer(buf, pat, rem + 2) {
+            seen.insert(base_va.saturating_add(rel as u64));
+            if seen.len() >= stop_at {
+                return seen.len();
+            }
+        }
     }
+    seen.len()
 }
 
 pub fn resolve_function_bounds(
@@ -588,8 +614,9 @@ pub fn register_disasm_tools(reg: &mut ToolRegistry) {
                         }
                     }
 
-                    // 2. Callers in containing module executable sections (E8 rel32 scan)
+                    // 2. Callers in containing module executable sections (E8 rel32 scan across full section)
                     let mut callers = Vec::new();
+                    let mut seen_callers = BTreeSet::new();
                     if let Some(m) = find_containing_module(&mods, fn_start)
                         && let Ok(pe) = parse_pe_from_memory(mem.as_ref(), m.base)
                     {
@@ -597,23 +624,37 @@ pub fn register_disasm_tools(reg: &mut ToolRegistry) {
                             if (sec.characteristics & 0x2000_0000) == 0 || sec.virtual_size == 0 {
                                 continue;
                             }
-                            let sz = (sec.virtual_size as usize).min(16 * 1024 * 1024);
                             let sec_va = m.base + sec.virtual_address as u64;
-                            let Ok(buf) = mem.read_bytes(sec_va, sz) else {
-                                continue;
-                            };
-                            for i in 0..buf.len().saturating_sub(5) {
-                                if buf[i] == 0xE8 {
-                                    let rel = i32::from_le_bytes(buf[i + 1..i + 5].try_into().unwrap());
-                                    let call_site = sec_va + i as u64;
-                                    let target = (call_site + 5).wrapping_add(rel as i64 as u64);
-                                    if target == fn_start {
-                                        callers.push(format!("0x{call_site:X}"));
-                                        if callers.len() >= limit {
-                                            break;
+                            let chunks = read_range_chunks(
+                                mem.as_ref(),
+                                sec_va,
+                                sec.virtual_size as usize,
+                                4 * 1024 * 1024,
+                                4,
+                            );
+                            for (chunk_va, buf) in chunks {
+                                for i in 0..buf.len().saturating_sub(5) {
+                                    if buf[i] == 0xE8 {
+                                        let rel = i32::from_le_bytes(
+                                            buf[i + 1..i + 5].try_into().unwrap(),
+                                        );
+                                        let call_site = chunk_va + i as u64;
+                                        let target =
+                                            (call_site + 5).wrapping_add(rel as i64 as u64);
+                                        if target == fn_start && seen_callers.insert(call_site) {
+                                            callers.push(format!("0x{call_site:X}"));
+                                            if callers.len() >= limit {
+                                                break;
+                                            }
                                         }
                                     }
                                 }
+                                if callers.len() >= limit {
+                                    break;
+                                }
+                            }
+                            if callers.len() >= limit {
+                                break;
                             }
                         }
                     }
@@ -666,20 +707,24 @@ pub fn register_disasm_tools(reg: &mut ToolRegistry) {
 
                 tokio::task::spawn_blocking(move || {
                     let mods = pid.map(list_modules_win32).unwrap_or_default();
-                    let mod_buf = find_containing_module(&mods, addr).and_then(|m| {
-                        let sz = m.size.min(16 * 1024 * 1024);
-                        mem.read_bytes(m.base, sz).ok().map(|b| (m.name.clone(), b))
+                    let mod_chunks = find_containing_module(&mods, addr).map(|m| {
+                        // Scan the entire module in 4 MiB overlapping chunks (no 16 MiB truncation!)
+                        let chunks =
+                            read_range_chunks(mem.as_ref(), m.base, m.size, 4 * 1024 * 1024, 256);
+                        (m.name.clone(), m.size, chunks)
                     });
 
                     let mut best = mask_instruction_bytes_for_aob(&bytes, addr, bitness, min_ins)?;
                     let mut unique = false;
                     let mut match_count = 0usize;
 
-                    if let Some((mod_name, buf)) = mod_buf {
+                    if let Some((mod_name, mod_size, chunks)) = mod_chunks
+                        && !chunks.is_empty()
+                    {
                         for n in min_ins..=max_ins {
                             let cand = mask_instruction_bytes_for_aob(&bytes, addr, bitness, n)?;
                             let pat = parse_aob_pattern(&cand)?;
-                            let cnt = count_pattern_matches(&buf, &pat, 2);
+                            let cnt = count_pattern_matches_in_chunks(&chunks, &pat, 2);
                             best = cand;
                             match_count = cnt;
                             if cnt == 1 {
@@ -691,6 +736,7 @@ pub fn register_disasm_tools(reg: &mut ToolRegistry) {
                             "success": true,
                             "address": format!("0x{addr:X}"),
                             "module": mod_name,
+                            "module_size": mod_size,
                             "aob": best,
                             "unique_in_module": unique,
                             "matches_checked": match_count,
@@ -878,5 +924,25 @@ mod tests {
         let pattern = mask_instruction_bytes_for_aob(&code, 0x0001_4000_1000, 64, 3)
             .expect("mask_instruction_bytes_for_aob");
         assert_eq!(pattern, "48 8B 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? C3");
+    }
+
+    #[test]
+    fn test_chunked_module_scan_finds_unique_aob_beyond_16mib() {
+        use crate::ce_sdk::memory_backend::MockMemoryBackend;
+
+        let base = 0x0007_FFE0_0000_0000u64;
+        let mod_size = 24 * 1024 * 1024usize; // 24 MiB (> 16 MiB single-read cap)
+        let target_rva = 22 * 1024 * 1024usize + 0x1234; // past 16 MiB boundary
+        let mem = MockMemoryBackend::new(Some(42), true);
+        let mut backing = vec![0x90u8; mod_size];
+        let sig = [0x48, 0x89, 0x5C, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x40, 0xC3];
+        backing[target_rva..target_rva + sig.len()].copy_from_slice(&sig);
+        mem.seed(base, &backing);
+
+        let chunks = read_range_chunks(&mem, base, mod_size, 4 * 1024 * 1024, 256);
+        assert!(chunks.len() >= 6, "24 MiB module must be read across multiple chunks");
+        let pat = parse_aob_pattern("48 89 5C 24 18 57 48 83 EC 40 C3").unwrap();
+        let count = count_pattern_matches_in_chunks(&chunks, &pat, 2);
+        assert_eq!(count, 1, "unique pattern past 16 MiB must be found exactly once");
     }
 }

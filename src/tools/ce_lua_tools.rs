@@ -533,12 +533,16 @@ pub fn register_ce_lua_tools(reg: &mut ToolRegistry) {
         "auto_assemble",
         "asm",
         Tier::Patch,
-        "Execute a Cheat Engine Auto Assembler script.",
+        "Execute a Cheat Engine Auto Assembler script. Returns disable_info_id on [ENABLE]; pass disable=true or disable_info_id to run [DISABLE].",
         json!({
             "type": "object",
             "properties": {
                 "script": { "type": "string" },
-                "disable_info": { "type": "boolean" }
+                "enable": { "type": "boolean", "description": "Set false to execute [DISABLE] section" },
+                "disable": { "type": "boolean", "description": "Set true to execute [DISABLE] section" },
+                "disable_info_id": { "type": "string", "description": "ID returned by the enabling auto_assemble call" },
+                "disable_info": { "type": ["string", "boolean"] },
+                "target_self": { "type": "boolean" }
             },
             "required": ["script"]
         }),
@@ -567,12 +571,15 @@ pub fn register_ce_lua_tools(reg: &mut ToolRegistry) {
         "generate_code_injection_script",
         "asm",
         Tier::Readonly,
-        "Generate an Auto Assembler code-injection template at a target instruction address.",
+        "Generate a real Auto Assembler code-injection or unique AOB-injection script at a target address using CE's script generator.",
         json!({
             "type": "object",
             "properties": {
                 "address": { "type": "string" },
-                "aob": { "type": "boolean" }
+                "aob": { "type": "boolean", "description": "If true, uses CE generateAOBInjectionScript with real module & unique AOB signature" },
+                "symbol_name": { "type": "string", "description": "Symbol name for AOB injection (default: INJECT)" },
+                "far_jmp": { "type": "boolean" },
+                "comment_radius": { "type": "integer", "minimum": 0, "maximum": 50 }
             },
             "required": ["address"]
         }),
@@ -633,19 +640,37 @@ pub fn register_ce_lua_tools(reg: &mut ToolRegistry) {
         15_000,
     );
 
-    reg_lua(
-        reg,
-        "inject_dll",
-        "exec",
-        Tier::Full,
-        "Inject a DLL into the target process via Cheat Engine injectDLL.",
-        json!({
+    reg.register(ToolDef {
+        name: "inject_dll",
+        group: "exec",
+        tier: Tier::Full,
+        description: "Inject a DLL into the target process via Cheat Engine injectDLL.",
+        input_schema: json!({
             "type": "object",
             "properties": { "path": { "type": "string" } },
             "required": ["path"]
         }),
-        15_000,
-    );
+        handler: Arc::new(|state, args| {
+            Box::pin(async move {
+                let path = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ToolError::new(ErrorCode::InvalidParams, "Missing non-empty 'path'")
+                    })?;
+                if !std::path::Path::new(path).is_file() {
+                    return Err(ToolError::with_hint(
+                        ErrorCode::NotFound,
+                        format!("DLL file not found: {path}"),
+                        "Verify the DLL path exists on disk before calling inject_dll",
+                    ));
+                }
+                dispatch_lua_tool(state, "inject_dll", args, 15_000).await
+            })
+        }),
+    });
 
     reg_lua(
         reg,
@@ -752,11 +777,12 @@ pub fn register_ce_lua_tools(reg: &mut ToolRegistry) {
         "dbvm_start_watch",
         "kernel",
         Tier::Analysis,
-        "Start a stealth DBVM hypervisor watch (read/write/execute) on an address.",
+        "Start a stealth DBVM hypervisor watch (read/write/execute) on an address (requires active DBVM).",
         json!({
             "type": "object",
             "properties": {
                 "address": { "type": "string" },
+                "is_physical": { "type": "boolean", "description": "Set true if address is already a physical address; otherwise translated via DBK" },
                 "mode": { "type": "string", "enum": ["write", "access", "execute"] },
                 "max_entries": { "type": "integer", "minimum": 1, "maximum": 4096 }
             },

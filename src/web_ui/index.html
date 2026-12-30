@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Geist:wght@400;500;600&display=swap" rel="stylesheet">
-  <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/motion@11.11.13/dist/motion.js" defer></script>
   <style>
     :root {
@@ -1394,6 +1394,11 @@
     let formInitialized = false;
     let toastTimer = null;
     let seqId = 0;
+    let seenServerLogIds = new Set();
+    let activeEventSource = null;
+    let sseReconnectTimer = null;
+    let sseConnected = false;
+    let clearedBeforeServerId = 0;
 
     function esc(str) {
       return String(str ?? '')
@@ -1600,8 +1605,10 @@
     }
 
     function normalizeLog(ev) {
+      const serverId = Number(ev.id || 0);
       return {
-        _id: ++seqId,
+        _id: serverId > 0 ? serverId : ++seqId,
+        server_id: serverId,
         ok: !!ev.ok,
         tool: ev.tool || 'unknown',
         duration_ms: Number(ev.duration_ms || 0),
@@ -1613,10 +1620,101 @@
 
     function appendLog(ev, animateNew = true) {
       const item = normalizeLog(ev);
+      if (item.server_id > 0) {
+        if (item.server_id <= clearedBeforeServerId || seenServerLogIds.has(item.server_id)) {
+          return false;
+        }
+        seenServerLogIds.add(item.server_id);
+      }
       logItems.unshift(item);
       if (logItems.length > 500) logItems.length = 500;
       renderChart(animateNew);
       renderLogs(animateNew ? item._id : null);
+      return true;
+    }
+
+    async function syncLogs(animateLatest = false) {
+      try {
+        const lr = await fetch('/ui/api/logs', { credentials: 'same-origin' });
+        if (!lr.ok) return;
+        const list = await lr.json();
+        let added = 0;
+        let lastId = null;
+        for (const ev of list) {
+          const item = normalizeLog(ev);
+          if (item.server_id > 0) {
+            if (item.server_id <= clearedBeforeServerId || seenServerLogIds.has(item.server_id)) {
+              continue;
+            }
+            seenServerLogIds.add(item.server_id);
+          } else if (logItems.some(x => x.tool === item.tool && x.duration_ms === item.duration_ms && x.time === item.time && x.ok === item.ok)) {
+            continue;
+          }
+          logItems.unshift(item);
+          lastId = item._id;
+          added++;
+        }
+        if (logItems.length > 500) logItems.length = 500;
+        if (added > 0) {
+          renderChart(animateLatest && added === 1);
+          renderLogs(animateLatest && added === 1 ? lastId : null);
+        }
+      } catch {}
+    }
+
+    function connectEventStream() {
+      if (sseReconnectTimer) {
+        clearTimeout(sseReconnectTimer);
+        sseReconnectTimer = null;
+      }
+      if (activeEventSource) {
+        try { activeEventSource.close(); } catch {}
+        activeEventSource = null;
+      }
+      const pageToken = new URLSearchParams(window.location.search).get('token');
+      const sseUrl = pageToken
+        ? ('/ui/events?token=' + encodeURIComponent(pageToken))
+        : '/ui/events';
+      setSseState('pending', 'Connecting');
+      const es = new EventSource(sseUrl, { withCredentials: true });
+      activeEventSource = es;
+
+      const markLive = () => {
+        const wasOffline = !sseConnected;
+        sseConnected = true;
+        setSseState('online', 'Live');
+        if (wasOffline) {
+          syncLogs(false);
+          loadStatus(false);
+        }
+      };
+
+      es.onopen = markLive;
+      es.addEventListener('connected', markLive);
+      es.onerror = () => {
+        sseConnected = false;
+        setSseState('offline', 'Reconnecting');
+        if (es.readyState === EventSource.CLOSED) {
+          try { es.close(); } catch {}
+          if (activeEventSource === es) activeEventSource = null;
+          sseReconnectTimer = setTimeout(connectEventStream, 2000);
+        }
+      };
+      es.onmessage = (m) => {
+        if (!sseConnected) {
+          sseConnected = true;
+          setSseState('online', 'Live');
+        }
+        try {
+          const d = JSON.parse(m.data);
+          if (d.type === 'tool_call') {
+            appendLog(d, true);
+          } else if (d.type === 'config_updated' || d.type === 'pid_changed') {
+            loadStatus(true);
+            refreshWorkspaceData();
+          }
+        } catch {}
+      };
     }
 
     function setLogFilter(filter, btn) {
@@ -1629,7 +1727,11 @@
     }
 
     function clearLogs() {
+      for (const item of logItems) {
+        if (item.server_id > clearedBeforeServerId) clearedBeforeServerId = item.server_id;
+      }
       logItems = [];
+      seenServerLogIds.clear();
       selectedIdx = -1;
       closeInspector();
       renderChart();
@@ -1815,31 +1917,14 @@
       renderChart(false);
       await loadStatus(true);
 
-      try {
-        const lr = await fetch('/ui/api/logs');
-        if (lr.ok) {
-          const initial = await lr.json();
-          initial.forEach(ev => logItems.unshift(normalizeLog(ev)));
-          renderChart();
-          renderLogs();
-        }
-      } catch {}
-
-      const es = new EventSource('/ui/events');
-      es.onopen = () => setSseState('online', 'Live');
-      es.onerror = () => setSseState('offline', 'Reconnecting');
-      es.onmessage = (m) => {
-        try {
-          const d = JSON.parse(m.data);
-          if (d.type === 'tool_call') appendLog(d, true);
-          else if (d.type === 'config_updated' || d.type === 'pid_changed') {
-            loadStatus(true);
-            refreshWorkspaceData();
-          }
-        } catch {}
-      };
+      await syncLogs(false);
+      connectEventStream();
       await refreshWorkspaceData();
-      setInterval(() => { loadStatus(false); refreshWorkspaceData(); }, 4000);
+      setInterval(() => {
+        loadStatus(false);
+        refreshWorkspaceData();
+        syncLogs(true);
+      }, 3000);
     }
 
     function selectWsTab(name, btn) {

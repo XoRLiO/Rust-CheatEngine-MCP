@@ -165,68 +165,78 @@ fn find_code_xrefs_in_module(
         if sec.virtual_size == 0 {
             continue;
         }
-        let sz = (sec.virtual_size as usize).min(MAX_SINGLE_READ_BYTES);
         let sec_va = base + sec.virtual_address as u64;
-        let Ok(buf) = mem.read_bytes(sec_va, sz) else {
-            continue;
-        };
+        let is_exec = (sec.characteristics & 0x2000_0000) != 0;
+        let chunks = crate::tools::disasm::read_range_chunks(
+            mem,
+            sec_va,
+            sec.virtual_size as usize,
+            4 * 1024 * 1024,
+            if is_exec { 16 } else { 8 },
+        );
+        let mut seen_va = BTreeSet::new();
 
-        // Executable section: decode with iced-x86 for RIP-relative and branch/call targets
-        if (sec.characteristics & 0x2000_0000) != 0 {
-            let mut dec = Decoder::with_ip(bitness, &buf, sec_va, DecoderOptions::NONE);
-            while dec.can_decode() && xrefs.len() < limit {
-                let instr = dec.decode();
-                if instr.is_invalid() {
-                    continue;
-                }
-                let hit_kind = if instr.is_ip_rel_memory_operand()
-                    && instr.ip_rel_memory_address() == target
-                {
-                    Some("rip_rel")
-                } else if matches!(
-                    instr.flow_control(),
-                    FlowControl::Call
-                        | FlowControl::ConditionalBranch
-                        | FlowControl::UnconditionalBranch
-                ) && instr.near_branch_target() == target
-                {
-                    Some(if instr.flow_control() == FlowControl::Call {
-                        "call"
+        for (chunk_va, buf) in chunks {
+            if is_exec {
+                let mut dec = Decoder::with_ip(bitness, &buf, chunk_va, DecoderOptions::NONE);
+                while dec.can_decode() && xrefs.len() < limit {
+                    let instr = dec.decode();
+                    if instr.is_invalid() {
+                        continue;
+                    }
+                    let hit_kind = if instr.is_ip_rel_memory_operand()
+                        && instr.ip_rel_memory_address() == target
+                    {
+                        Some("rip_rel")
+                    } else if matches!(
+                        instr.flow_control(),
+                        FlowControl::Call
+                            | FlowControl::ConditionalBranch
+                            | FlowControl::UnconditionalBranch
+                    ) && instr.near_branch_target() == target
+                    {
+                        Some(if instr.flow_control() == FlowControl::Call {
+                            "call"
+                        } else {
+                            "branch"
+                        })
                     } else {
-                        "branch"
-                    })
-                } else {
-                    None
-                };
+                        None
+                    };
 
-                if let Some(kind) = hit_kind {
-                    xrefs.push(json!({
-                        "address": format!("0x{:X}", instr.ip()),
-                        "rva": format!("0x{:X}", instr.ip() - base),
-                        "section": sec.name,
-                        "kind": kind,
-                    }));
+                    if let Some(kind) = hit_kind
+                        && seen_va.insert(instr.ip())
+                    {
+                        xrefs.push(json!({
+                            "address": format!("0x{:X}", instr.ip()),
+                            "rva": format!("0x{:X}", instr.ip() - base),
+                            "section": sec.name,
+                            "kind": kind,
+                        }));
+                    }
+                }
+            } else {
+                let ptr_sz = if pe.is_pe64 { 8 } else { 4 };
+                let needle: Vec<u8> = if pe.is_pe64 {
+                    target.to_le_bytes().to_vec()
+                } else {
+                    (target as u32).to_le_bytes().to_vec()
+                };
+                let pat: Vec<Option<u8>> = needle.into_iter().map(Some).collect();
+                for off in aob_scan_buffer(&buf, &pat, limit.saturating_sub(xrefs.len())) {
+                    let va = chunk_va + off as u64;
+                    if ((va - sec_va) as usize).is_multiple_of(ptr_sz) && seen_va.insert(va) {
+                        xrefs.push(json!({
+                            "address": format!("0x{va:X}"),
+                            "rva": format!("0x{:X}", va - base),
+                            "section": sec.name,
+                            "kind": "data_ptr",
+                        }));
+                    }
                 }
             }
-        } else {
-            // Data section: direct pointer references
-            let ptr_sz = if pe.is_pe64 { 8 } else { 4 };
-            let needle: Vec<u8> = if pe.is_pe64 {
-                target.to_le_bytes().to_vec()
-            } else {
-                (target as u32).to_le_bytes().to_vec()
-            };
-            let pat: Vec<Option<u8>> = needle.into_iter().map(Some).collect();
-            for off in aob_scan_buffer(&buf, &pat, limit.saturating_sub(xrefs.len())) {
-                if off % ptr_sz == 0 {
-                    let va = sec_va + off as u64;
-                    xrefs.push(json!({
-                        "address": format!("0x{va:X}"),
-                        "rva": format!("0x{:X}", va - base),
-                        "section": sec.name,
-                        "kind": "data_ptr",
-                    }));
-                }
+            if xrefs.len() >= limit {
+                break;
             }
         }
         if xrefs.len() >= limit {

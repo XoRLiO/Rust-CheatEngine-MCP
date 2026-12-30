@@ -557,11 +557,11 @@ pub fn register_core_tools(reg: &mut ToolRegistry) {
         name: "start_job",
         group: "core",
         tier: Tier::Analysis,
-        description: "Start a background async job (supported kinds: aob_scan, memory_checksum, watch_memory_diff).",
+        description: "Start a background async job (supported kinds: aob_scan, aob_scan_module, echo).",
         input_schema: json!({
             "type": "object",
             "properties": {
-                "kind": { "type": "string" },
+                "kind": { "type": "string", "enum": ["aob_scan", "aob_scan_module", "echo"] },
                 "params": { "type": "object" }
             },
             "required": ["kind"]
@@ -586,36 +586,122 @@ pub fn register_core_tools(reg: &mut ToolRegistry) {
                                 .ok_or_else(|| {
                                     ToolError::new(ErrorCode::InvalidParams, "Missing 'pattern'")
                                 })?;
+                            let max_hits = params
+                                .get("limit")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(10_000)
+                                .clamp(1, 50_000) as usize;
                             let pat = crate::kb::parse_aob_pattern(pat_str)?;
                             let regions = st.memory.readable_regions()?;
                             let total_r = regions.len().max(1);
-                            let mut hits = Vec::new();
+                            let mut hits: Vec<Value> = Vec::new();
                             for (idx, reg) in regions.iter().enumerate() {
-                                if ctx.token.is_cancelled() {
+                                if ctx.token.is_cancelled() || hits.len() >= max_hits {
                                     break;
                                 }
                                 ctx.set_progress(
                                     idx as f32 / total_r as f32,
                                     format!("scanning region {}/{}", idx + 1, total_r),
                                 );
-                                let len = reg.size.min(4 * 1024 * 1024);
-                                if let Ok(buf) = st.memory.read_bytes(reg.base, len) {
-                                    for pos in 0..=buf.len().saturating_sub(pat.len()) {
-                                        if pat.iter().enumerate().all(|(j, want)| {
-                                            want.is_none_or(|b| buf[pos + j] == b)
-                                        }) {
-                                            hits.push(json!({
-                                                "address": format!("0x{:X}", reg.base + pos as u64)
-                                            }));
-                                            if hits.len() >= 10_000 {
-                                                break;
-                                            }
-                                        }
-                                    }
+                                let rem = max_hits.saturating_sub(hits.len());
+                                for va in crate::tools::scanner::scan_range_aob(
+                                    st.memory.as_ref(),
+                                    reg.base,
+                                    reg.size,
+                                    &pat,
+                                    rem,
+                                ) {
+                                    hits.push(json!({ "address": format!("0x{va:X}") }));
                                 }
                             }
                             let count = hits.len();
                             Ok((hits, Some(json!({ "matches": count }))))
+                        }
+                        "aob_scan_module" => {
+                            let mod_name = params
+                                .get("module")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    ToolError::new(ErrorCode::InvalidParams, "Missing 'module'")
+                                })?
+                                .to_string();
+                            let pat_str = params
+                                .get("pattern")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    ToolError::new(ErrorCode::InvalidParams, "Missing 'pattern'")
+                                })?;
+                            let max_hits = params
+                                .get("limit")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(10_000)
+                                .clamp(1, 50_000) as usize;
+                            let pat = crate::kb::parse_aob_pattern(pat_str)?;
+                            let Some(cur_pid) = st.memory.attached_pid() else {
+                                return Err(ToolError::with_hint(
+                                    ErrorCode::NoProcess,
+                                    "No process attached",
+                                    "Call open_process first",
+                                ));
+                            };
+                            let mods = tokio::task::spawn_blocking(move || list_modules_win32(cur_pid))
+                                .await
+                                .unwrap_or_default();
+                            let want = mod_name.to_ascii_lowercase();
+                            let Some(m) = mods
+                                .into_iter()
+                                .find(|m| m.name.to_ascii_lowercase() == want)
+                            else {
+                                return Err(ToolError::with_hint(
+                                    ErrorCode::NotFound,
+                                    format!("Module '{mod_name}' not found"),
+                                    "Call enum_modules to list loaded module names",
+                                ));
+                            };
+                            let chunk_size = 4 * 1024 * 1024usize;
+                            let overlap = pat.len().saturating_sub(1);
+                            let total = m.size.max(1);
+                            let mut offset = 0usize;
+                            let mut hits: Vec<Value> = Vec::new();
+                            while offset < m.size && hits.len() < max_hits {
+                                if ctx.token.is_cancelled() {
+                                    break;
+                                }
+                                ctx.set_progress(
+                                    (offset as f32 / total as f32).min(0.99),
+                                    format!("scanning {} ({}/{} bytes)", m.name, offset, m.size),
+                                );
+                                let len = (m.size - offset).min(chunk_size);
+                                if let Ok(buf) = st.memory.read_bytes(m.base + offset as u64, len) {
+                                    let rem = max_hits.saturating_sub(hits.len());
+                                    for rel in crate::tools::scanner::aob_scan_buffer(&buf, &pat, rem) {
+                                        let va = m.base + offset as u64 + rel as u64;
+                                        let rva = va - m.base;
+                                        let addr_s = format!("0x{va:X}");
+                                        if hits.last().and_then(|v| v.get("address")).and_then(Value::as_str) != Some(addr_s.as_str()) {
+                                            hits.push(json!({
+                                                "address": addr_s,
+                                                "rva": format!("0x{rva:X}"),
+                                                "module": m.name,
+                                            }));
+                                        }
+                                    }
+                                }
+                                if offset + len >= m.size {
+                                    break;
+                                }
+                                offset += len.saturating_sub(overlap).max(1);
+                            }
+                            let count = hits.len();
+                            Ok((
+                                hits,
+                                Some(json!({
+                                    "module": m.name,
+                                    "base": format!("0x{:X}", m.base),
+                                    "size": m.size,
+                                    "matches": count,
+                                })),
+                            ))
                         }
                         "echo" => {
                             ctx.set_progress(1.0, "done");
@@ -624,7 +710,7 @@ pub fn register_core_tools(reg: &mut ToolRegistry) {
                         other => Err(ToolError::with_hint(
                             ErrorCode::InvalidParams,
                             format!("Unsupported background job kind '{other}'"),
-                            "Use kind 'aob_scan' or 'echo'",
+                            "Use kind 'aob_scan', 'aob_scan_module', or 'echo'",
                         )),
                     }
                 })?;

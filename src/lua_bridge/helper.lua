@@ -521,7 +521,13 @@ handlers.enum_registered_symbols = function(_params)
     local out = {}
     for k, v in pairs(list) do
         if type(v) == "table" then
-            out[#out + 1] = { name = v.name or tostring(k), address = to_hex(v.address) }
+            local sym_name = v.symbolname or v.SymbolName or v.name or v.Name or tostring(k)
+            out[#out + 1] = {
+                name = tostring(sym_name),
+                address = to_hex(v.address or v.Address),
+                alloc_size = v.allocsize,
+                process_id = v.processid,
+            }
         else
             out[#out + 1] = { name = tostring(k), address = to_hex(v) }
         end
@@ -535,15 +541,69 @@ handlers.reinitialize_symbols = function(_params)
 end
 
 handlers.enable_windows_symbols = function(params)
-    if setProperty and getSettingsForm then
-        pcall(function() reinitializeSymbolhandler(true) end)
+    local want = params.enable ~= false
+    if want then
+        if enableWindowsSymbols then
+            enableWindowsSymbols()
+            return { success = true, enabled = true }
+        end
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "enableWindowsSymbols API unavailable in this Cheat Engine version",
+        }
     end
-    return { success = true, enabled = params.enable ~= false }
+    -- CE exposes enableWindowsSymbols() for enabling; attempt disabling via settings form or releaseDebugFiles
+    local toggled = false
+    if getSettingsForm then
+        pcall(function()
+            local sf = getSettingsForm()
+            if sf and sf.cbWindowsSymbols then
+                sf.cbWindowsSymbols.Checked = false
+                toggled = true
+            end
+        end)
+    end
+    if releaseDebugFiles then pcall(releaseDebugFiles) end
+    if reinitializeSymbolhandler then pcall(reinitializeSymbolhandler, false) end
+    return {
+        success = true,
+        enabled = false,
+        settings_checkbox_updated = toggled,
+        note = toggled and nil or "Released loaded PDB debug files (CE does not expose a dedicated disableWindowsSymbols() API)",
+    }
 end
 
 handlers.enable_kernel_symbols = function(params)
-    if reinitializeSymbolhandler then pcall(function() reinitializeSymbolhandler(true) end) end
-    return { success = true, enabled = params.enable ~= false }
+    local want = params.enable ~= false
+    if want then
+        if enableKernelSymbols then
+            enableKernelSymbols()
+            return { success = true, enabled = true }
+        end
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "enableKernelSymbols API unavailable in this Cheat Engine version",
+        }
+    end
+    local toggled = false
+    if getSettingsForm then
+        pcall(function()
+            local sf = getSettingsForm()
+            if sf and sf.cbKernelSymbols then
+                sf.cbKernelSymbols.Checked = false
+                toggled = true
+            end
+        end)
+    end
+    if reinitializeSymbolhandler then pcall(reinitializeSymbolhandler, false) end
+    return {
+        success = true,
+        enabled = false,
+        settings_checkbox_updated = toggled,
+        note = toggled and nil or "Reinitialized symbol handler (CE does not expose a dedicated disableKernelSymbols() API)",
+    }
 end
 
 local function find_structure(name)
@@ -734,13 +794,106 @@ handlers.assemble_instruction = function(params)
     return { success = true, address = to_hex(addr), instruction = params.instruction }
 end
 
+local aa_disable_infos = {}
+local aa_next_id = 0
+
+local function serialize_disable_info(di)
+    if type(di) ~= "table" then return nil, nil end
+    local allocs_out = {}
+    if type(di.allocs) == "table" then
+        for k, v in pairs(di.allocs) do
+            if type(v) == "table" then
+                allocs_out[tostring(k)] = {
+                    address = to_hex(v.address),
+                    size = v.size,
+                }
+            else
+                allocs_out[tostring(k)] = to_hex(v) or tostring(v)
+            end
+        end
+    end
+    local syms_out = {}
+    if type(di.symbols) == "table" then
+        for k, v in pairs(di.symbols) do
+            syms_out[tostring(k)] = to_hex(v) or tostring(v)
+        end
+    end
+    return allocs_out, syms_out
+end
+
 handlers.auto_assemble = function(params)
     if not autoAssemble then return { success = false, error_code = "INTERNAL_ERROR", error = "autoAssemble unavailable" } end
-    local ok, info = autoAssemble(tostring(params.script))
-    if not ok then
-        return { success = false, error_code = "LUA_ERROR", error = tostring(info or "autoAssemble failed") }
+    local script = tostring(params.script or "")
+    if script == "" then
+        return { success = false, error_code = "INVALID_PARAMS", error = "Missing 'script' parameter" }
     end
-    return { success = true, assembled = true }
+    local target_self = params.target_self == true
+    local lower_script = script:lower()
+    local has_enable_tag = lower_script:find("%[enable%]") ~= nil
+    local has_disable_tag = lower_script:find("%[disable%]") ~= nil
+    local di_id = params.disable_info_id
+    if di_id == nil and type(params.disable_info) == "string" and params.disable_info ~= "" then
+        di_id = params.disable_info
+    end
+    local want_disable = (params.disable == true)
+        or (params.enable == false)
+        or (di_id ~= nil)
+        or (has_disable_tag and not has_enable_tag)
+
+    if want_disable then
+        local saved_di = nil
+        if di_id ~= nil then
+            saved_di = aa_disable_infos[tostring(di_id)]
+            if not saved_di then
+                return {
+                    success = false,
+                    error_code = "NOT_FOUND",
+                    error = "Unknown disable_info_id: " .. tostring(di_id),
+                    hint = "Pass the disable_info_id returned when the script was enabled",
+                }
+            end
+        else
+            saved_di = {}
+        end
+        local ok, info = autoAssemble(script, target_self, saved_di)
+        if not ok then
+            return {
+                success = false,
+                error_code = "LUA_ERROR",
+                error = tostring(info or "autoAssemble [DISABLE] failed"),
+                hint = "Pass disable_info_id returned by the original enable call if the script references alloc/symbol state",
+            }
+        end
+        if di_id ~= nil then
+            aa_disable_infos[tostring(di_id)] = nil
+        end
+        return {
+            success = true,
+            assembled = true,
+            mode = "disable",
+            disable_info_id = di_id,
+        }
+    end
+
+    local ok, di = autoAssemble(script, target_self)
+    if not ok then
+        return { success = false, error_code = "LUA_ERROR", error = tostring(di or "autoAssemble failed") }
+    end
+    local out = {
+        success = true,
+        assembled = true,
+        mode = "enable",
+    }
+    if type(di) == "table" then
+        aa_next_id = aa_next_id + 1
+        local new_id = "aa_" .. tostring(aa_next_id)
+        aa_disable_infos[new_id] = di
+        local allocs_out, syms_out = serialize_disable_info(di)
+        out.disable_info_id = new_id
+        out.allocs = allocs_out
+        out.symbols = syms_out
+    end
+    return out
 end
 
 handlers.auto_assemble_check = function(params)
@@ -750,11 +903,50 @@ handlers.auto_assemble_check = function(params)
 end
 
 handlers.generate_code_injection_script = function(params)
-    local addr = tostring(params.address or "")
-    local script = params.aob and
-        string.format("[ENABLE]\naobscanmodule(INJECT,%s,90 90)\nalloc(newmem,$1000,%s)\nlabel(code)\nlabel(return)\nnewmem:\ncode:\n  jmp return\nINJECT:\n  jmp newmem\nreturn:\n[DISABLE]\nINJECT:\n  db 90 90\ndealloc(newmem)", addr, addr) or
-        string.format("[ENABLE]\nalloc(newmem,$1000,%s)\nlabel(returnhere)\nlabel(originalcode)\nnewmem:\noriginalcode:\n  jmp returnhere\n%s:\n  jmp newmem\nreturnhere:\n[DISABLE]\ndealloc(newmem)", addr, addr)
-    return { success = true, script = script }
+    local raw_addr = tostring(params.address or "")
+    local addr_num = parse_addr(params.address)
+    if not addr_num and getAddressSafe then
+        addr_num = getAddressSafe(raw_addr)
+    end
+    if not addr_num or addr_num == 0 then
+        return { success = false, error_code = "INVALID_ADDRESS", error = "Invalid or unresolved address: " .. raw_addr }
+    end
+    local addr_expr = (getNameFromAddress and getNameFromAddress(addr_num, true, true)) or to_hex(addr_num)
+    local want_aob = params.aob == true
+    local sym_name = tostring(params.symbol_name or "INJECT")
+    local comment_radius = tonumber(params.comment_radius) or 10
+    local far_jmp = params.far_jmp == true
+
+    if createStringList and ((want_aob and generateAOBInjectionScript) or (not want_aob and generateCodeInjectionScript)) then
+        local sl = createStringList()
+        local ok, err = pcall(function()
+            if want_aob then
+                generateAOBInjectionScript(sl, sym_name, addr_expr, comment_radius, far_jmp)
+            else
+                generateCodeInjectionScript(sl, addr_expr, far_jmp)
+            end
+        end)
+        local text = ok and sl.Text or nil
+        pcall(function() sl.destroy() end)
+        if not ok then
+            return { success = false, error_code = "LUA_ERROR", error = "Failed to generate injection script: " .. tostring(err) }
+        end
+        if type(text) == "string" and text:match("%S") then
+            return {
+                success = true,
+                address = to_hex(addr_num),
+                symbol_expression = addr_expr,
+                aob = want_aob,
+                script = text,
+            }
+        end
+    end
+    return {
+        success = false,
+        error_code = "INTERNAL_ERROR",
+        error = "Cheat Engine injection script generator API unavailable or returned empty script",
+        hint = "Ensure target process is attached and address points to readable executable code",
+    }
 end
 
 handlers.generate_api_hook_script = function(params)
@@ -778,8 +970,28 @@ end
 
 handlers.inject_dll = function(params)
     if not injectDLL then return { success = false, error_code = "INTERNAL_ERROR", error = "injectDLL unavailable" } end
-    local ok = injectDLL(tostring(params.path))
-    return { success = ok ~= false, path = params.path }
+    local path = tostring(params.path or "")
+    if path == "" then
+        return { success = false, error_code = "INVALID_PARAMS", error = "Missing 'path' parameter" }
+    end
+    local f = io.open(path, "rb")
+    if not f then
+        return {
+            success = false,
+            error_code = "NOT_FOUND",
+            error = "DLL file not found: " .. path,
+            hint = "Verify the DLL path exists and is readable",
+        }
+    end
+    f:close()
+    local ok, err = pcall(injectDLL, path)
+    if not ok then
+        return { success = false, error_code = "LUA_ERROR", error = "injectDLL failed: " .. tostring(err) }
+    end
+    if err == false then
+        return { success = false, error_code = "INTERNAL_ERROR", error = "injectDLL returned false for: " .. path }
+    end
+    return { success = true, path = path }
 end
 
 handlers.compile_c_code = function(params)
@@ -817,51 +1029,196 @@ handlers.set_progress_state = function(params)
     return { success = true, percent = tonumber(params.percent) or 0 }
 end
 
+local function is_dbk_ready()
+    return dbk_initialized ~= nil and dbk_initialized() == true
+end
+
+local function is_dbvm_ready()
+    return dbvm_initialized ~= nil and dbvm_initialized() == true
+end
+
 handlers.dbk_get_cr3 = function(_params)
-    if not dbk_getCR3 then return { success = false, error_code = "INTERNAL_ERROR", error = "DBK driver not loaded (dbk_getCR3 unavailable)" } end
-    local cr3 = dbk_getCR3()
+    if not is_dbk_ready() and not is_dbvm_ready() then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "DBK driver and DBVM hypervisor are not initialized in Cheat Engine",
+            hint = "Load DBK or DBVM in Cheat Engine settings before calling dbk_get_cr3",
+        }
+    end
+    local cr3 = nil
+    if dbk_getCR3 then
+        local ok, v = pcall(dbk_getCR3)
+        if ok then cr3 = v end
+    elseif dbvm_getCR3 then
+        local ok, v = pcall(dbvm_getCR3)
+        if ok then cr3 = v end
+    end
+    if type(cr3) ~= "number" or cr3 == 0 then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "Failed to read target process CR3 (driver returned nil/0)",
+            hint = "Ensure DBK/DBVM is loaded and a target process is attached",
+        }
+    end
     return { success = true, cr3 = to_hex(cr3) }
 end
 
 handlers.dbk_get_physical_address = function(params)
-    if not dbk_getPhysicalAddress then return { success = false, error_code = "INTERNAL_ERROR", error = "DBK driver not loaded" } end
+    if not is_dbk_ready() and not is_dbvm_ready() then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "DBK driver is not initialized in Cheat Engine",
+            hint = "Load DBK in Cheat Engine settings before calling dbk_get_physical_address",
+        }
+    end
+    if not dbk_getPhysicalAddress then
+        return { success = false, error_code = "INTERNAL_ERROR", error = "dbk_getPhysicalAddress unavailable" }
+    end
     local addr = parse_addr(params.address)
     if not addr then return { success = false, error_code = "INVALID_ADDRESS", error = "Invalid address" } end
-    local pa = dbk_getPhysicalAddress(addr)
+    local ok, pa = pcall(dbk_getPhysicalAddress, addr)
+    if not ok or type(pa) ~= "number" or pa == 0 then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "dbk_getPhysicalAddress failed or returned nil/0 (page may be paged out or DBK not loaded)",
+            hint = "Ensure DBK is loaded and the virtual page is resident in RAM",
+        }
+    end
     return { success = true, virtual_address = to_hex(addr), physical_address = to_hex(pa) }
 end
 
 handlers.dbk_read_physical = function(params)
-    if not readBytes then return { success = false, error_code = "INTERNAL_ERROR", error = "readBytes unavailable" } end
+    if not is_dbk_ready() and not is_dbvm_ready() then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "DBK driver and DBVM hypervisor are not initialized in Cheat Engine",
+            hint = "Load DBK or DBVM in Cheat Engine settings before calling dbk_read_physical",
+        }
+    end
     local pa = parse_addr(params.physical_address)
     local sz = math.min(65536, math.max(1, tonumber(params.size) or 16))
     if not pa then return { success = false, error_code = "INVALID_ADDRESS", error = "Invalid physical address" } end
-    local b = dbk_readPhysicalMemory and dbk_readPhysicalMemory(pa, sz)
-    if not b then return { success = false, error_code = "INTERNAL_ERROR", error = "dbk_readPhysicalMemory unavailable or failed" } end
+    local reader = (is_dbk_ready() and dbk_readPhysicalMemory) or (is_dbvm_ready() and dbvm_readPhysicalMemory)
+    if not reader then
+        return { success = false, error_code = "INTERNAL_ERROR", error = "Physical memory read API unavailable" }
+    end
+    local ok, b = pcall(reader, pa, sz)
+    if not ok or type(b) ~= "table" then
+        return { success = false, error_code = "INTERNAL_ERROR", error = "Physical memory read failed: " .. tostring(b) }
+    end
     return { success = true, physical_address = to_hex(pa), size = #b, bytes = b }
 end
 
 handlers.dbvm_start_watch = function(params)
+    if not is_dbvm_ready() then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "DBVM hypervisor is not active/initialized in Cheat Engine",
+            hint = "Enable and start DBVM in Cheat Engine before using dbvm_* watch tools",
+        }
+    end
     local addr = parse_addr(params.address)
     if not addr then return { success = false, error_code = "INVALID_ADDRESS", error = "Invalid address" } end
+    local phys_addr = addr
+    if params.is_physical ~= true then
+        if not dbk_getPhysicalAddress then
+            return {
+                success = false,
+                error_code = "INTERNAL_ERROR",
+                error = "dbk_getPhysicalAddress unavailable to translate virtual address for DBVM watch",
+                hint = "Pass is_physical=true with a physical address or ensure DBK is loaded",
+            }
+        end
+        local ok_pa, pa = pcall(dbk_getPhysicalAddress, addr)
+        if not ok_pa or type(pa) ~= "number" or pa == 0 then
+            return {
+                success = false,
+                error_code = "INTERNAL_ERROR",
+                error = "Failed to translate virtual address to physical address for DBVM watch",
+                hint = "Ensure the target page is resident in RAM or pass is_physical=true with a physical address",
+            }
+        end
+        phys_addr = pa
+    end
     local mode = tostring(params.mode or "write"):lower()
     local max_e = tonumber(params.max_entries) or 256
     local fn = (mode == "execute" and dbvm_watch_executes) or (mode == "access" and dbvm_watch_reads) or dbvm_watch_writes
     if not fn then return { success = false, error_code = "INTERNAL_ERROR", error = "DBVM watch API unavailable" } end
-    local id = fn(addr, 1, 0, max_e)
-    return { success = id ~= nil, watch_id = id, address = to_hex(addr), mode = mode }
+    local ok, id = pcall(fn, phys_addr, 1, 0, max_e)
+    if not ok or type(id) ~= "number" or id < 0 then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "DBVM watch failed to start (returned " .. tostring(id) .. ")",
+            hint = "Verify DBVM is running with sufficient memory and the target physical address is valid",
+        }
+    end
+    return {
+        success = true,
+        watch_id = id,
+        address = to_hex(addr),
+        physical_address = to_hex(phys_addr),
+        mode = mode,
+    }
 end
 
 handlers.dbvm_poll_watch = function(params)
+    if not is_dbvm_ready() then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "DBVM hypervisor is not active/initialized in Cheat Engine",
+            hint = "Enable and start DBVM in Cheat Engine before calling dbvm_poll_watch",
+        }
+    end
+    local wid = tonumber(params and params.watch_id)
+    if not wid or wid < 0 then
+        return {
+            success = false,
+            error_code = "INVALID_PARAMS",
+            error = "Invalid watch_id (must be a non-negative integer)",
+            hint = "Pass a valid watch_id returned by dbvm_start_watch",
+        }
+    end
     if not dbvm_watch_retrievelog then return { success = false, error_code = "INTERNAL_ERROR", error = "DBVM unavailable" } end
-    local entries = dbvm_watch_retrievelog(tonumber(params.watch_id)) or {}
-    return { success = true, watch_id = params.watch_id, count = #entries, entries = entries }
+    local ok, entries = pcall(dbvm_watch_retrievelog, wid)
+    if not ok then
+        return { success = false, error_code = "LUA_ERROR", error = "dbvm_watch_retrievelog failed: " .. tostring(entries) }
+    end
+    entries = type(entries) == "table" and entries or {}
+    return { success = true, watch_id = wid, count = #entries, entries = entries }
 end
 
 handlers.dbvm_stop_watch = function(params)
+    if not is_dbvm_ready() then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "DBVM hypervisor is not active/initialized in Cheat Engine",
+            hint = "Enable and start DBVM in Cheat Engine before calling dbvm_stop_watch",
+        }
+    end
+    local wid = tonumber(params and params.watch_id)
+    if not wid or wid < 0 then
+        return {
+            success = false,
+            error_code = "INVALID_PARAMS",
+            error = "Invalid watch_id (must be a non-negative integer)",
+            hint = "Pass a valid watch_id returned by dbvm_start_watch",
+        }
+    end
     if not dbvm_watch_disable then return { success = false, error_code = "INTERNAL_ERROR", error = "DBVM unavailable" } end
-    dbvm_watch_disable(tonumber(params.watch_id))
-    return { success = true, watch_id = params.watch_id }
+    local ok, err = pcall(dbvm_watch_disable, wid)
+    if not ok then
+        return { success = false, error_code = "LUA_ERROR", error = "dbvm_watch_disable failed: " .. tostring(err) }
+    end
+    return { success = true, watch_id = wid }
 end
 
 -- Safe Debugger & Trace-Mode Breakpoint Handlers
@@ -888,6 +1245,9 @@ end
 
 handlers.debug_process = function(params)
     if not debugProcess then return { success = false, error_code = "INTERNAL_ERROR", error = "debugProcess unavailable" } end
+    if getOpenedProcessID and getOpenedProcessID() == 0 then
+        return { success = false, error_code = "NO_PROCESS", error = "No process attached in Cheat Engine", hint = "Call open_process first" }
+    end
     local iface = params and params.interface
     if iface ~= nil then debugProcess(tonumber(iface)) else debugProcess() end
     return { success = true, debugging = debug_isDebugging and debug_isDebugging() or true }
@@ -903,7 +1263,11 @@ handlers.debug_detach = function(_params)
                 end
             end
         end)
-        pcall(function() if debug_continueFromBreakpoint then debug_continueFromBreakpoint(co_run or 0) end end)
+        pcall(function()
+            if debug_isBroken and debug_isBroken() and debug_continueFromBreakpoint then
+                debug_continueFromBreakpoint(co_run or 0)
+            end
+        end)
     end
     return { success = true }
 end
@@ -914,6 +1278,20 @@ handlers.debug_setBreakpoint = function(params)
     end
     local addr = parse_addr(params.address)
     if not addr then return { success = false, error_code = "INVALID_ADDRESS", error = "Invalid breakpoint address" } end
+    -- Ensure debugger is attached silently via debugProcess() so debug_setBreakpoint never opens a modal confirmation dialog
+    if debug_isDebugging and not debug_isDebugging() then
+        if debugProcess then
+            pcall(debugProcess)
+        end
+        if not debug_isDebugging() then
+            return {
+                success = false,
+                error_code = "INTERNAL_ERROR",
+                error = "Debugger is not attached to the target process",
+                hint = "Call debug_process first before setting breakpoints",
+            }
+        end
+    end
     local size = tonumber(params.size) or 1
     local trig_s = tostring(params.trigger or "execute"):lower()
     local trig = (trig_s == "write" and bptWrite) or (trig_s == "access" and bptAccess) or bptExecute or 0
@@ -951,6 +1329,9 @@ handlers.debug_removeBreakpoint = function(params)
     end
     local addr = parse_addr(params.address)
     if not addr then return { success = false, error_code = "INVALID_ADDRESS", error = "Invalid address" } end
+    if debug_isDebugging and not debug_isDebugging() then
+        return { success = true, address = to_hex(addr), note = "Debugger is not attached" }
+    end
     debug_removeBreakpoint(addr)
     return { success = true, address = to_hex(addr) }
 end
@@ -980,16 +1361,27 @@ handlers.debug_continue = function(params)
     if not debug_continueFromBreakpoint then
         return { success = true, continued = false, note = "debug_continueFromBreakpoint unavailable" }
     end
+    if debug_isBroken and not debug_isBroken() then
+        return { success = true, continued = false, note = "Target is not currently halted at a breakpoint" }
+    end
     local opt_s = tostring((params and params.option) or "run"):lower()
     local opt = (opt_s == "step_into" and co_stepinto)
         or (opt_s == "step_over" and co_stepover)
         or (opt_s == "step_out" and co_runtill)
         or co_run or 0
     pcall(debug_continueFromBreakpoint, opt)
-    return { success = true, option = opt_s }
+    return { success = true, continued = true, option = opt_s }
 end
 
 handlers.debug_getContext = function(_params)
+    if debug_isBroken and not debug_isBroken() then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "Target is not currently halted at a breakpoint",
+            hint = "Set a mode='break' breakpoint and wait until get_halted_state reports halted=true before reading CPU context",
+        }
+    end
     if debug_getContext then pcall(debug_getContext) end
     return { success = true, registers = capture_regs() }
 end
@@ -998,6 +1390,14 @@ handlers.debug_setContext = function(params)
     local regs = params and params.registers
     if type(regs) ~= "table" then
         return { success = false, error_code = "INVALID_PARAMS", error = "Missing 'registers' object" }
+    end
+    if debug_isBroken and not debug_isBroken() then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "Target is not currently halted at a breakpoint",
+            hint = "Registers can only be modified while halted at a breakpoint",
+        }
     end
     for k, v in pairs(regs) do
         local num = parse_addr(v)
@@ -1065,6 +1465,14 @@ handlers.mono_attach = function(params)
     if mono_active() then
         return handlers.mono_status({})
     end
+    if isPaused and isPaused() then
+        return {
+            success = false,
+            error_code = "INTERNAL_ERROR",
+            error = "Cannot attach Mono collector while target process is paused/frozen",
+            hint = "Resume the target process before calling mono_attach",
+        }
+    end
     if not (params and params.force) and enumModules then
         local mods = enumModules() or {}
         local found = false
@@ -1085,7 +1493,7 @@ handlers.mono_attach = function(params)
         end
     end
     local ok, res = pcall(LaunchMonoDataCollector)
-    if not ok or res == 0 then
+    if not ok or res == 0 or res == nil then
         return {
             success = false,
             error_code = "MONO_NOT_ATTACHED",
@@ -1437,9 +1845,33 @@ handlers.dotnet_enum_classes = function(params)
     return { success = true, offset = offset, limit = limit, total = #all, returned = #page, classes = page }
 end
 
-function M.dispatch(method, params_json)
+-- Intercepts blocking CE modal dialogs during automated MCP dispatch so CE's main thread never hangs.
+local function with_no_modal_dialogs(fn)
+    local captured = {}
+    local orig_msg_dlg = _G.messageDialog
+    local orig_show_msg = _G.showMessage
+    local orig_input_q = _G.inputQuery
+    _G.messageDialog = function(msg, ...)
+        captured[#captured + 1] = tostring(msg or "")
+        return mrCancel or 2
+    end
+    _G.showMessage = function(msg, ...)
+        captured[#captured + 1] = tostring(msg or "")
+    end
+    _G.inputQuery = function(caption, prompt, default_val)
+        captured[#captured + 1] = tostring(caption or "") .. ": " .. tostring(prompt or "")
+        return nil
+    end
     local err_handler = (debug and debug.traceback) or tostring
-    local ok, result = xpcall(function()
+    local ok, result = xpcall(fn, err_handler)
+    _G.messageDialog = orig_msg_dlg
+    _G.showMessage = orig_show_msg
+    _G.inputQuery = orig_input_q
+    return ok, result, captured
+end
+
+function M.dispatch(method, params_json)
+    local ok, result, captured = with_no_modal_dialogs(function()
         local handler = handlers[method]
         if not handler then
             return {
@@ -1450,14 +1882,21 @@ function M.dispatch(method, params_json)
         end
         local params = json_decode(params_json or "{}")
         return handler(params)
-    end, err_handler)
+    end)
 
     if not ok then
+        local msg = tostring(result)
+        if #captured > 0 then
+            msg = msg .. " (suppressed CE dialog: " .. table.concat(captured, "; ") .. ")"
+        end
         return json_encode({
             success = false,
             error_code = "LUA_ERROR",
-            error = tostring(result),
+            error = msg,
         })
+    end
+    if type(result) == "table" and result.success == false and #captured > 0 then
+        result.suppressed_dialogs = captured
     end
     return json_encode(result)
 end

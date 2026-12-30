@@ -622,3 +622,82 @@ async fn test_web_ui_kb_jobs_and_patches_api_endpoints() {
         assert!(val.is_object(), "GET {path} must return JSON object");
     }
 }
+
+#[tokio::test]
+async fn test_ui_events_sse_flushes_connected_event_and_streams_tool_calls() {
+    let (state, router) = test_app(Profile::Full, false);
+
+    // Connect via ?token= fallback (mirrors browser EventSource with token)
+    let req_sse = Request::builder()
+        .method("GET")
+        .uri(format!("/ui/events?token={}", state.session_token))
+        .header(header::HOST, "127.0.0.1:8765")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.clone().oneshot(req_sse).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-cache, no-transform"
+    );
+    assert_eq!(resp.headers().get("x-accel-buffering").unwrap(), "no");
+
+    let mut body = resp.into_body();
+    // First SSE frame must arrive immediately without waiting for keep-alive
+    let first_frame = tokio::time::timeout(std::time::Duration::from_secs(2), body.frame())
+        .await
+        .expect("initial SSE frame must flush immediately")
+        .expect("stream yielded item")
+        .expect("valid body frame");
+    let first_text = String::from_utf8_lossy(first_frame.data_ref().unwrap());
+    assert!(first_text.contains("event: connected"));
+    assert!(first_text.contains(r#"{"type":"connected"}"#));
+
+    // Trigger a tool call and verify live SSE delivery with monotonic log id
+    let (status, _, _) = send_json(
+        router,
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": "tools/call",
+            "params": { "name": "ping", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let second_frame = tokio::time::timeout(std::time::Duration::from_secs(2), body.frame())
+        .await
+        .expect("tool_call SSE event must arrive immediately")
+        .expect("stream yielded tool_call")
+        .expect("valid body frame");
+    let second_text = String::from_utf8_lossy(second_frame.data_ref().unwrap());
+    assert!(second_text.contains(r#""type":"tool_call""#));
+    assert!(second_text.contains(r#""tool":"ping""#));
+    assert!(second_text.contains(r#""id":1"#));
+}
+
+#[tokio::test]
+async fn test_inject_dll_missing_file_returns_not_found() {
+    let (_state, router) = test_app(Profile::Full, false);
+    let (status, resp, _) = send_json(
+        router,
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 301,
+            "method": "tools/call",
+            "params": {
+                "name": "inject_dll",
+                "arguments": { "path": "C:\\nonexistent_path_12345\\missing.dll" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resp["result"]["isError"], true);
+    let inner: Value =
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["error_code"], "NOT_FOUND");
+}
