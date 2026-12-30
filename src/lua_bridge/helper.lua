@@ -1864,6 +1864,7 @@ local ui_state = {
     icon_indices = {},
     dot = nil,
     timer = nil,
+    selftest_form = nil,
     menu_parent = nil,
     items = {},
     extras = {},
@@ -2028,7 +2029,7 @@ local function ensure_menu_image_list(parent)
     if not ok or not il then return nil end
     ui_state.image_list = il
     ui_state.icon_indices = {}
-    local keys = { "dot_green", "dot_amber", "dot_red", "play", "stop", "restart", "dashboard", "copy", "folder", "info" }
+    local keys = { "dot_green", "dot_amber", "dot_red", "play", "stop", "restart", "dashboard", "copy", "test", "folder", "info" }
     for _, k in ipairs(keys) do
         local idx = load_icon_into_image_list(il, k, icon_sz)
         if idx >= 0 then
@@ -2202,6 +2203,10 @@ local function cleanup_ui()
     if ui_state.dot then
         pcall(function() ui_state.dot.destroy() end)
         ui_state.dot = nil
+    end
+    if ui_state.selftest_form then
+        pcall(function() ui_state.selftest_form.destroy() end)
+        ui_state.selftest_form = nil
     end
     for _, mi in ipairs(ui_state.extras) do
         pcall(function()
@@ -2384,6 +2389,10 @@ local function apply_ui_status(status)
             end
             set_menu_item_icon(it.restart, "restart")
         end
+        if it.test_bridge then
+            it.test_bridge.Caption = "Test Bridge (Self-Test)"
+            set_menu_item_icon(it.test_bridge, "test")
+        end
         if it.open_logs then
             it.open_logs.Caption = "Open Logs && Config Folder"
             set_menu_item_icon(it.open_logs, "folder")
@@ -2448,6 +2457,7 @@ handlers.ui_install = function(params)
         local mi_dash = find_menu_item_any(parent, { "MCP: Open Dashboard", "Open Web Dashboard" })
         local mi_copy = find_menu_item_prefix(parent, { "MCP: Copy MCP URL", "Copy MCP URL" })
         local mi_restart = find_menu_item_prefix(parent, { "MCP: Restart Server", "Restart MCP Server", "Restart Server" })
+        local mi_test = find_menu_item_any(parent, { "MCP: Test Bridge", "Test Bridge (Self-Test)" })
         local mi_logs = find_menu_item_any(parent, { "MCP: Open Logs Folder", "Open Logs && Config Folder" })
 
         ui_state.menu_parent = parent
@@ -2455,6 +2465,7 @@ handlers.ui_install = function(params)
         ui_state.items.dashboard = mi_dash
         ui_state.items.copy_url = mi_copy
         ui_state.items.restart = mi_restart
+        ui_state.items.test_bridge = mi_test
         ui_state.items.open_logs = mi_logs
 
         ensure_menu_image_list(parent)
@@ -2534,6 +2545,173 @@ end
 handlers.ui_update = function(params)
     if type(params) == "table" and type(params.status) == "table" then
         apply_ui_status(params.status)
+    end
+    return { success = true }
+end
+
+handlers.ui_show_selftest = function(params)
+    if type(params) ~= "table" or not createForm then
+        return { success = false, error_code = "INTERNAL_ERROR", error = "CE form API unavailable" }
+    end
+    local ok, err = pcall(function()
+        if ui_state.selftest_form then
+            pcall(function() ui_state.selftest_form.destroy() end)
+            ui_state.selftest_form = nil
+        end
+
+        local mf = getMainForm and getMainForm() or nil
+        local is_dark = true
+        local form_bg = 0x262626
+        local text_fg = 0xEDEDED
+        if mf then
+            pcall(function()
+                local c = mf.Color
+                if type(c) == "number" and c >= 0 and c <= 0xFFFFFF then
+                    form_bg = c
+                    local r = c % 256
+                    local g = math.floor(c / 256) % 256
+                    local b = math.floor(c / 65536) % 256
+                    is_dark = (r + g + b) < 384
+                end
+                if mf.Font and type(mf.Font.Color) == "number" and mf.Font.Color >= 0 and mf.Font.Color <= 0xFFFFFF then
+                    text_fg = mf.Font.Color
+                elseif not is_dark then
+                    text_fg = 0x181818
+                end
+            end)
+        end
+
+        local memo_bg = is_dark and 0x181818 or 0xFFFFFF
+        local memo_fg = is_dark and 0xE6E6E6 or 0x181818
+        local all_passed = params.all_passed == true
+        local passed_cnt = tonumber(params.passed_count) or 0
+        local total_cnt = tonumber(params.total_count) or 6
+        local report_text = tostring(params.report_text or "")
+        local agent_prompt = tostring(params.agent_prompt or "")
+
+        local f = createForm(false)
+        f.Name = "CeMcpSelfTestForm"
+        f.Caption = "Rust-CheatEngine-MCP — Bridge Self-Test"
+        f.ClientWidth = 720
+        f.ClientHeight = 516
+        f.Color = form_bg
+        pcall(function() f.Font.Color = text_fg end)
+        pcall(function() f.centerScreen() end)
+        f.OnClose = function()
+            ui_state.selftest_form = nil
+            return caFree
+        end
+
+        local lbl_status = createLabel(f)
+        lbl_status.Left = 16
+        lbl_status.Top = 14
+        lbl_status.Font.Size = 11
+        pcall(function() lbl_status.Font.Style = "[fsBold]" end)
+        if all_passed then
+            lbl_status.Caption = string.format("PASS — All %d/%d live MCP bridge checks passed", passed_cnt, total_cnt)
+            lbl_status.Font.Color = 0x5EC522 -- emerald green (BGR)
+        else
+            lbl_status.Caption = string.format("CHECK FAILED — %d/%d checks passed", passed_cnt, total_cnt)
+            lbl_status.Font.Color = 0x4444EF -- crimson red (BGR)
+        end
+
+        local lbl_rep = createLabel(f)
+        lbl_rep.Left = 16
+        lbl_rep.Top = 44
+        lbl_rep.Caption = "Live Diagnostic Report (real loopback HTTP + JSON-RPC + CE Lua roundtrip):"
+        lbl_rep.Font.Color = text_fg
+
+        local memo_rep = createMemo(f)
+        memo_rep.Left = 16
+        memo_rep.Top = 66
+        memo_rep.Width = 688
+        memo_rep.Height = 230
+        memo_rep.ReadOnly = true
+        memo_rep.WordWrap = false
+        memo_rep.Color = memo_bg
+        memo_rep.Font.Color = memo_fg
+        memo_rep.Font.Name = "Consolas"
+        memo_rep.Font.Size = 10
+        pcall(function() memo_rep.ScrollBars = "ssAutoBoth" end)
+        pcall(function() memo_rep.Anchors = "[akTop, akLeft, akRight]" end)
+        memo_rep.Lines.Text = report_text
+
+        local lbl_prompt = createLabel(f)
+        lbl_prompt.Left = 16
+        lbl_prompt.Top = 308
+        lbl_prompt.Caption = "AI Agent Verification Prompt (paste into Antigravity / Claude / Cursor):"
+        lbl_prompt.Font.Color = text_fg
+
+        local memo_prompt = createMemo(f)
+        memo_prompt.Left = 16
+        memo_prompt.Top = 330
+        memo_prompt.Width = 688
+        memo_prompt.Height = 120
+        memo_prompt.ReadOnly = true
+        memo_prompt.WordWrap = true
+        memo_prompt.Color = memo_bg
+        memo_prompt.Font.Color = is_dark and 0xFCD37D or 0x1E3A8A
+        memo_prompt.Font.Name = "Consolas"
+        memo_prompt.Font.Size = 10
+        pcall(function() memo_prompt.ScrollBars = "ssAutoVertical" end)
+        pcall(function() memo_prompt.Anchors = "[akTop, akLeft, akRight, akBottom]" end)
+        memo_prompt.Lines.Text = agent_prompt
+
+        local btn_y = 468
+        local btn_prompt = createButton(f)
+        btn_prompt.Left = 16
+        btn_prompt.Top = btn_y
+        btn_prompt.Width = 175
+        btn_prompt.Height = 32
+        btn_prompt.Caption = "Copy Agent Prompt"
+        pcall(function() btn_prompt.Anchors = "[akLeft, akBottom]" end)
+        btn_prompt.OnClick = function()
+            if writeToClipboard then pcall(writeToClipboard, agent_prompt) end
+            btn_prompt.Caption = "Prompt Copied!"
+        end
+
+        local btn_report = createButton(f)
+        btn_report.Left = 201
+        btn_report.Top = btn_y
+        btn_report.Width = 140
+        btn_report.Height = 32
+        btn_report.Caption = "Copy Report"
+        pcall(function() btn_report.Anchors = "[akLeft, akBottom]" end)
+        btn_report.OnClick = function()
+            if writeToClipboard then pcall(writeToClipboard, report_text) end
+            btn_report.Caption = "Report Copied!"
+        end
+
+        local btn_rerun = createButton(f)
+        btn_rerun.Left = 351
+        btn_rerun.Top = btn_y
+        btn_rerun.Width = 130
+        btn_rerun.Height = 32
+        btn_rerun.Caption = "Re-run Test"
+        pcall(function() btn_rerun.Anchors = "[akLeft, akBottom]" end)
+        btn_rerun.OnClick = function()
+            if ui_state.items.test_bridge then
+                pcall(function() ui_state.items.test_bridge.doClick() end)
+            end
+        end
+
+        local btn_close = createButton(f)
+        btn_close.Left = 594
+        btn_close.Top = btn_y
+        btn_close.Width = 110
+        btn_close.Height = 32
+        btn_close.Caption = "Close"
+        pcall(function() btn_close.Anchors = "[akRight, akBottom]" end)
+        btn_close.OnClick = function()
+            f.close()
+        end
+
+        ui_state.selftest_form = f
+        f.show()
+        pcall(function() f.bringToFront() end)
+    end)
+    if not ok then
+        return { success = false, error_code = "LUA_ERROR", error = tostring(err) }
     end
     return { success = true }
 end

@@ -397,7 +397,34 @@ fn shader_info(u: f32, v: f32) -> [f32; 4] {
     }
 }
 
-fn all_icon_rgba(size: u32) -> [(&'static str, Vec<u8>); 10] {
+fn shader_test(u: f32, v: f32) -> [f32; 4] {
+    let ring = hex_rgb(0x10B981);
+    let fill = hex_rgb(0x065F46);
+    let check = hex_rgb(0xECFDF5);
+    let dist = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
+    // Crisp checkmark inside an emerald badge circle
+    let c1 = sd_segment(u, v, 0.29, 0.52, 0.44, 0.67) <= 0.068;
+    let c2 = sd_segment(u, v, 0.44, 0.67, 0.72, 0.35) <= 0.068;
+    if c1 || c2 {
+        [check[0], check[1], check[2], 1.0]
+    } else if dist <= 0.44 {
+        if dist >= 0.36 {
+            [ring[0], ring[1], ring[2], 1.0]
+        } else {
+            let t = clamp01(1.0 - v) * 0.35;
+            [
+                fill[0] * (1.0 - t) + ring[0] * t,
+                fill[1] * (1.0 - t) + ring[1] * t,
+                fill[2] * (1.0 - t) + ring[2] * t,
+                1.0,
+            ]
+        }
+    } else {
+        [0.0; 4]
+    }
+}
+
+fn all_icon_rgba(size: u32) -> [(&'static str, Vec<u8>); 11] {
     [
         ("dot_green", render_supersampled_rgba(size, |u, v| shader_status_dot(u, v, 0x22C55E, 0xBBF7D0, 0x14532D))),
         ("dot_amber", render_supersampled_rgba(size, |u, v| shader_status_dot(u, v, 0xF59E0B, 0xFEF08A, 0x78350F))),
@@ -407,6 +434,7 @@ fn all_icon_rgba(size: u32) -> [(&'static str, Vec<u8>); 10] {
         ("restart", render_supersampled_rgba(size, shader_restart)),
         ("dashboard", render_supersampled_rgba(size, shader_dashboard)),
         ("copy", render_supersampled_rgba(size, shader_copy)),
+        ("test", render_supersampled_rgba(size, shader_test)),
         ("folder", render_supersampled_rgba(size, shader_folder)),
         ("info", render_supersampled_rgba(size, shader_info)),
     ]

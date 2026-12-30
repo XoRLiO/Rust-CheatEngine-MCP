@@ -8,6 +8,7 @@ pub mod kb;
 pub mod lua_bridge;
 pub mod mcp;
 pub mod policy;
+pub mod self_test;
 pub mod state;
 pub mod tools;
 pub mod web_ui;
@@ -34,6 +35,7 @@ static MENU_START_STOP: &[u8] = b"MCP: Start / Stop\0";
 static MENU_OPEN_DASHBOARD: &[u8] = b"MCP: Open Dashboard\0";
 static MENU_COPY_URL: &[u8] = b"MCP: Copy MCP URL\0";
 static MENU_RESTART_SERVER: &[u8] = b"MCP: Restart Server\0";
+static MENU_TEST_BRIDGE: &[u8] = b"MCP: Test Bridge\0";
 static MENU_OPEN_LOGS: &[u8] = b"MCP: Open Logs Folder\0";
 static EMPTY_CSTR: &[u8] = b"\0";
 
@@ -54,6 +56,7 @@ struct PluginRuntime {
     state: Arc<AppState>,
     registry: Arc<ToolRegistry>,
     manually_stopped: AtomicBool,
+    self_test_running: AtomicBool,
     server: Mutex<Option<RunningServer>>,
     watcher: Mutex<Option<LifecycleWatcher>>,
 }
@@ -579,6 +582,35 @@ unsafe extern "system" fn menu_restart_server() {
     }));
 }
 
+unsafe extern "system" fn menu_test_bridge() {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(rt) = current_runtime() {
+            if rt.self_test_running.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            std::thread::spawn(move || {
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    let report = self_test::run_bridge_self_test(&rt.state);
+                    let payload = serde_json::to_value(&report)
+                        .unwrap_or_else(|_| serde_json::json!({}));
+                    // Dispatch UI dialog creation safely onto CE's main thread
+                    if let Ok(mini_rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        let _ = mini_rt.block_on(rt.state.lua.call(
+                            "ui_show_selftest",
+                            payload,
+                            Duration::from_secs(5),
+                        ));
+                    }
+                }));
+                rt.self_test_running.store(false, Ordering::Release);
+            });
+        }
+    }));
+}
+
 unsafe extern "system" fn menu_open_logs_folder() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if let Some(rt) = current_runtime() {
@@ -683,11 +715,12 @@ pub unsafe extern "system" fn CEPlugin_InitializePlugin(
 
         let mut menu_ids = Vec::new();
         if let Some(register) = copied.register_function {
-            let items: [(&[u8], unsafe extern "system" fn()); 5] = [
+            let items: [(&[u8], unsafe extern "system" fn()); 6] = [
                 (MENU_START_STOP, menu_toggle_server),
                 (MENU_OPEN_DASHBOARD, menu_open_dashboard),
                 (MENU_COPY_URL, menu_copy_url),
                 (MENU_RESTART_SERVER, menu_restart_server),
+                (MENU_TEST_BRIDGE, menu_test_bridge),
                 (MENU_OPEN_LOGS, menu_open_logs_folder),
             ];
             for (label, cb) in items {
@@ -719,6 +752,7 @@ pub unsafe extern "system" fn CEPlugin_InitializePlugin(
             state,
             registry,
             manually_stopped: AtomicBool::new(false),
+            self_test_running: AtomicBool::new(false),
             server: Mutex::new(None),
             watcher: Mutex::new(None),
         });
