@@ -7,7 +7,7 @@ use crate::lua_bridge::LuaExecutor;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, watch};
@@ -63,6 +63,7 @@ pub struct AppState {
     pub journal: Arc<PatchJournal>,
     pub kb: Arc<GameKbStore>,
     pub snapshots: Mutex<BTreeMap<String, MemorySnapshot>>,
+    pub memscan_busy: AtomicBool,
     pub session_token: String,
     pub ui_events: broadcast::Sender<UiEvent>,
     pub mcp_notifications: broadcast::Sender<String>,
@@ -103,6 +104,7 @@ impl AppState {
             journal: PatchJournal::load_or_create(journal_path),
             kb: GameKbStore::new(games_dir),
             snapshots: Mutex::new(BTreeMap::new()),
+            memscan_busy: AtomicBool::new(false),
             session_token,
             ui_events,
             mcp_notifications,
