@@ -2,7 +2,12 @@ pub mod memory_backend;
 
 use std::ffi::{c_char, c_int, c_void};
 use std::mem::{offset_of, size_of};
-use std::sync::OnceLock;
+use std::sync::RwLock;
+use windows_sys::Win32::System::Memory::{
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+    PAGE_WRITECOPY, VirtualQuery,
+};
 
 pub const CESDK_VERSION: u32 = 6;
 pub const PT_MAIN_MENU: c_int = 5;
@@ -241,24 +246,37 @@ unsafe impl Send for CeExportedFunctions {}
 unsafe impl Sync for CeExportedFunctions {}
 
 const _: () = {
+    assert!(size_of::<PluginVersion>() == 16);
+    assert!(offset_of!(PluginVersion, version) == 0);
+    assert!(offset_of!(PluginVersion, plugin_name) == 8);
+    assert!(size_of::<PluginType5Init>() == 24);
+    assert!(offset_of!(PluginType5Init, name) == 0);
+    assert!(offset_of!(PluginType5Init, callback_routine) == 8);
+    assert!(offset_of!(PluginType5Init, shortcut) == 16);
+
     assert!(size_of::<CeExportedFunctions>() == 1272);
     assert!(offset_of!(CeExportedFunctions, opened_process_id) == 0x0020);
     assert!(offset_of!(CeExportedFunctions, opened_process_handle) == 0x0028);
     assert!(offset_of!(CeExportedFunctions, read_process_memory) == 0x0090);
     assert!(offset_of!(CeExportedFunctions, write_process_memory) == 0x0098);
+    assert!(offset_of!(CeExportedFunctions, virtual_query_ex) == 0x0100);
     assert!(offset_of!(CeExportedFunctions, sym_name_to_address) == 0x02A0);
     assert!(offset_of!(CeExportedFunctions, get_lua_state) == 0x04E8);
     assert!(offset_of!(CeExportedFunctions, main_thread_call) == 0x04F0);
 };
 
-static EXPORTED_FUNCTIONS: OnceLock<CeExportedFunctions> = OnceLock::new();
+static EXPORTED_FUNCTIONS: RwLock<Option<CeExportedFunctions>> = RwLock::new(None);
 
-pub fn get_exported() -> Option<&'static CeExportedFunctions> {
-    EXPORTED_FUNCTIONS.get()
+pub fn get_exported() -> Option<CeExportedFunctions> {
+    *EXPORTED_FUNCTIONS.read().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn store_exported(ef: CeExportedFunctions) {
-    let _ = EXPORTED_FUNCTIONS.set(ef);
+    *EXPORTED_FUNCTIONS.write().unwrap_or_else(|e| e.into_inner()) = Some(ef);
+}
+
+pub fn clear_exported() {
+    *EXPORTED_FUNCTIONS.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Safely copies CE's transient `ExportedFunctions` struct by value.
@@ -288,38 +306,87 @@ pub unsafe fn copy_exported_functions(
     Ok(dst)
 }
 
+/// Checks whether `[addr, addr + byte_len)` is committed readable memory in the current process.
+fn is_readable_local_ptr(addr: usize, byte_len: usize) -> bool {
+    if addr < 0x10000 || byte_len == 0 {
+        return false;
+    }
+    let Some(end) = addr.checked_add(byte_len) else {
+        return false;
+    };
+    let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let ret = unsafe {
+        VirtualQuery(
+            addr as *const c_void,
+            &mut mbi,
+            size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    if ret == 0 || mbi.State != MEM_COMMIT {
+        return false;
+    }
+    let base = mbi.BaseAddress as usize;
+    let Some(region_end) = base.checked_add(mbi.RegionSize) else {
+        return false;
+    };
+    if addr < base || end > region_end {
+        return false;
+    }
+    if (mbi.Protect & PAGE_GUARD) != 0 || (mbi.Protect & PAGE_NOACCESS) != 0 {
+        return false;
+    }
+    let basic_protect = mbi.Protect & 0xFF;
+    matches!(
+        basic_protect,
+        PAGE_READONLY
+            | PAGE_READWRITE
+            | PAGE_WRITECOPY
+            | PAGE_EXECUTE_READ
+            | PAGE_EXECUTE_READWRITE
+            | PAGE_EXECUTE_WRITECOPY
+    )
+}
+
 /// Resolves CE's `OpenedProcessID` field safely.
 ///
 /// Some CE 7.5/7.6 builds store the PID directly in the pointer slot while older builds
-/// store a pointer to a `ULONG`. Values below `0x10000` are treated as direct PIDs and
-/// never dereferenced.
+/// store a pointer to a `ULONG`. We verify readability via `VirtualQuery` before ever
+/// dereferencing, so direct PIDs (including Windows PIDs > 65535) never cause an AV crash.
 pub fn resolve_ce_pid(raw_field: usize) -> Option<u32> {
     if raw_field == 0 {
         return None;
     }
-    if raw_field < 0x10000 {
-        return Some(raw_field as u32);
+    if is_readable_local_ptr(raw_field, size_of::<u32>()) {
+        // SAFETY: `VirtualQuery` confirmed `raw_field` points to 4 committed readable bytes.
+        let val = unsafe { std::ptr::read_unaligned(raw_field as *const u32) };
+        return if val == 0 { None } else { Some(val) };
     }
-    // SAFETY: Caller supplies CE's OpenedProcessID pointer (>= 0x10000).
-    let val = unsafe { *(raw_field as *const u32) };
-    if val == 0 { None } else { Some(val) }
+    if raw_field <= u32::MAX as usize {
+        Some(raw_field as u32)
+    } else {
+        None
+    }
 }
 
 /// Safely reads the currently opened process handle from `ExportedFunctions`.
 pub fn resolve_ce_handle(ef: &CeExportedFunctions) -> Option<isize> {
     let raw = ef.opened_process_handle as usize;
-    if raw == 0 {
+    if raw == 0 || raw == usize::MAX {
         return None;
     }
-    if raw < 0x10000 {
-        return Some(raw as isize);
+    if is_readable_local_ptr(raw, size_of::<isize>()) {
+        // SAFETY: `VirtualQuery` confirmed `raw` points to committed readable bytes.
+        let val = unsafe { std::ptr::read_unaligned(ef.opened_process_handle) };
+        return if val == 0 || val == -1 {
+            None
+        } else {
+            Some(val)
+        };
     }
-    // SAFETY: Caller provides a valid CE ExportedFunctions handle pointer >= 0x10000.
-    let val = unsafe { *ef.opened_process_handle };
-    if val == 0 || val == -1 {
-        None
+    if raw < 0x10000 {
+        Some(raw as isize)
     } else {
-        Some(val)
+        None
     }
 }
 
@@ -341,6 +408,9 @@ mod tests {
         assert_eq!(resolve_ce_pid(0), None);
         assert_eq!(resolve_ce_pid(1234), Some(1234));
         assert_eq!(resolve_ce_pid(0xFFFF), Some(0xFFFF));
+        // Modern Windows PIDs frequently exceed 65535; must not crash by dereferencing!
+        assert_eq!(resolve_ce_pid(72412), Some(72412));
+        assert_eq!(resolve_ce_pid(148_224), Some(148_224));
 
         let mut pid: u32 = 4242;
         let ptr = &mut pid as *mut u32 as usize;
@@ -349,6 +419,37 @@ mod tests {
 
         unsafe { *(ptr as *mut u32) = 0 };
         assert_eq!(resolve_ce_pid(ptr), None);
+    }
+
+    #[test]
+    fn test_resolve_ce_handle_direct_and_pointer() {
+        let mut ef: CeExportedFunctions = unsafe { std::mem::zeroed() };
+        assert_eq!(resolve_ce_handle(&ef), None);
+
+        ef.opened_process_handle = 0x240 as *const isize;
+        assert_eq!(resolve_ce_handle(&ef), Some(0x240));
+
+        let h: isize = 0x488;
+        ef.opened_process_handle = &h as *const isize;
+        assert_eq!(resolve_ce_handle(&ef), Some(0x488));
+
+        let h_invalid: isize = -1;
+        ef.opened_process_handle = &h_invalid as *const isize;
+        assert_eq!(resolve_ce_handle(&ef), None);
+
+        // Unmapped high address must not dereference or crash
+        ef.opened_process_handle = 0x0000_7FFF_DEAD_BEEFusize as *const isize;
+        assert_eq!(resolve_ce_handle(&ef), None);
+    }
+
+    #[test]
+    fn test_store_and_clear_exported_supports_reenable() {
+        let mut ef: CeExportedFunctions = unsafe { std::mem::zeroed() };
+        ef.sizeof_exported_functions = 1272;
+        store_exported(ef);
+        assert_eq!(get_exported().unwrap().sizeof_exported_functions, 1272);
+        clear_exported();
+        assert!(get_exported().is_none());
     }
 
     #[test]

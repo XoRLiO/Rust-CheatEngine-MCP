@@ -3,7 +3,7 @@ pub mod dispatcher;
 use crate::error::{ErrorCode, ToolError, ToolResult};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -15,6 +15,7 @@ pub const EMBEDDED_HELPER_LUA: &str = include_str!("helper.lua");
 pub const LUA_MULTRET: c_int = -1;
 pub const LUA_TNIL: c_int = 0;
 pub const LUA_TTABLE: c_int = 5;
+pub const LUA_TFUNCTION: c_int = 6;
 pub const LUA_OK: c_int = 0;
 
 pub trait LuaExecutor: Send + Sync {
@@ -53,6 +54,7 @@ type LuaLLoadBufferXFn = unsafe extern "C" fn(
 ) -> c_int;
 type LuaTypeFn = unsafe extern "C" fn(l: *mut c_void, idx: c_int) -> c_int;
 type LuaRotateFn = unsafe extern "C" fn(l: *mut c_void, idx: c_int, n: c_int);
+type LuaCheckStackFn = unsafe extern "C" fn(l: *mut c_void, n: c_int) -> c_int;
 
 #[derive(Clone, Copy)]
 pub struct LuaApi {
@@ -66,6 +68,7 @@ pub struct LuaApi {
     loadbufferx: LuaLLoadBufferXFn,
     lua_type: LuaTypeFn,
     rotate: LuaRotateFn,
+    checkstack: LuaCheckStackFn,
 }
 
 unsafe impl Send for LuaApi {}
@@ -86,6 +89,7 @@ impl LuaApi {
             loadbufferx: get_proc(module, c"luaL_loadbufferx")?,
             lua_type: get_proc(module, c"lua_type")?,
             rotate: get_proc(module, c"lua_rotate")?,
+            checkstack: get_proc(module, c"lua_checkstack")?,
         })
     }
 
@@ -100,7 +104,7 @@ impl LuaApi {
     }
 
     #[inline]
-    unsafe fn to_string_lossy(&self, l: *mut c_void, idx: c_int) -> Option<String> {
+    unsafe fn read_string_lossy(&self, l: *mut c_void, idx: c_int) -> Option<String> {
         let mut len: usize = 0;
         let ptr = unsafe { (self.tolstring)(l, idx, &mut len) };
         if ptr.is_null() {
@@ -118,10 +122,15 @@ impl LuaApi {
             (self.getglobal)(l, debug_name.as_ptr());
             if (self.lua_type)(l, -1) == LUA_TTABLE {
                 (self.getfield)(l, -1, tb_name.as_ptr());
-                // Remove `debug` table beneath `traceback`
-                (self.rotate)(l, -2, -1);
-                (self.settop)(l, -2);
-                (self.gettop)(l)
+                if (self.lua_type)(l, -1) == LUA_TFUNCTION {
+                    // Remove `debug` table beneath `traceback`
+                    (self.rotate)(l, -2, -1);
+                    (self.settop)(l, -2);
+                    return (self.gettop)(l);
+                }
+                // Pop non-function `debug.traceback` and `debug` table
+                (self.settop)(l, -3);
+                0
             } else {
                 (self.settop)(l, -2);
                 0
@@ -166,6 +175,13 @@ pub unsafe fn execute_on_lua_state(
         saved_top: unsafe { api.gettop(lua_state) },
     };
 
+    if unsafe { (api.checkstack)(lua_state, 8) } == 0 {
+        return Err(ToolError::new(
+            ErrorCode::LuaError,
+            "Insufficient Lua stack space for bridge dispatch",
+        ));
+    }
+
     // Ensure embedded helper is loaded into __ce_mcp_internal
     let internal_name = c"__ce_mcp_internal";
     let ty = unsafe { (api.getglobal)(lua_state, internal_name.as_ptr()) };
@@ -183,7 +199,7 @@ pub unsafe fn execute_on_lua_state(
             )
         };
         if load_rc != LUA_OK {
-            let msg = unsafe { api.to_string_lossy(lua_state, -1) }
+            let msg = unsafe { api.read_string_lossy(lua_state, -1) }
                 .unwrap_or_else(|| "unknown Lua load error".to_string());
             return Err(ToolError::new(
                 ErrorCode::LuaError,
@@ -192,7 +208,7 @@ pub unsafe fn execute_on_lua_state(
         }
         let call_rc = unsafe { (api.pcallk)(lua_state, 0, 0, 0, 0, std::ptr::null()) };
         if call_rc != LUA_OK {
-            let msg = unsafe { api.to_string_lossy(lua_state, -1) }
+            let msg = unsafe { api.read_string_lossy(lua_state, -1) }
                 .unwrap_or_else(|| "unknown Lua init error".to_string());
             return Err(ToolError::new(
                 ErrorCode::LuaError,
@@ -209,7 +225,13 @@ pub unsafe fn execute_on_lua_state(
     }
 
     let dispatch_name = c"dispatch";
-    unsafe { (api.getfield)(lua_state, -1, dispatch_name.as_ptr()) };
+    let dispatch_ty = unsafe { (api.getfield)(lua_state, -1, dispatch_name.as_ptr()) };
+    if dispatch_ty != LUA_TFUNCTION {
+        return Err(ToolError::new(
+            ErrorCode::LuaError,
+            "__ce_mcp_internal.dispatch is missing or not a function",
+        ));
+    }
     // Push traceback error handler below function
     let msgh = unsafe { api.push_traceback(lua_state) };
     let func_idx = unsafe { api.gettop(lua_state) } - 1;
@@ -232,12 +254,12 @@ pub unsafe fn execute_on_lua_state(
 
     let rc = unsafe { (api.pcallk)(lua_state, 2, 1, msgh_idx, 0, std::ptr::null()) };
     if rc != LUA_OK {
-        let msg = unsafe { api.to_string_lossy(lua_state, -1) }
+        let msg = unsafe { api.read_string_lossy(lua_state, -1) }
             .unwrap_or_else(|| "unknown Lua runtime error".to_string());
         return Err(ToolError::new(ErrorCode::LuaError, msg));
     }
 
-    let raw_json = unsafe { api.to_string_lossy(lua_state, -1) }.unwrap_or_default();
+    let raw_json = unsafe { api.read_string_lossy(lua_state, -1) }.unwrap_or_default();
     parse_lua_dispatch_response(&raw_json)
 }
 
@@ -284,7 +306,6 @@ fn get_proc<T: Copy>(module: *mut c_void, name: &CStr) -> ToolResult<T> {
     }
 }
 
-#[allow(dead_code)]
 fn find_lua_module() -> ToolResult<*mut c_void> {
     for name in [c"lua53-64.dll", c"lua53.dll"] {
         let h = unsafe { GetModuleHandleA(name.as_ptr() as *const u8) };
@@ -292,7 +313,12 @@ fn find_lua_module() -> ToolResult<*mut c_void> {
             return Ok(h);
         }
     }
-    let _ = CString::new("lua53-64.dll");
+    let main_exe = unsafe { GetModuleHandleA(std::ptr::null()) };
+    if !main_exe.is_null()
+        && unsafe { GetProcAddress(main_exe, c"lua_gettop".as_ptr() as *const u8) }.is_some()
+    {
+        return Ok(main_exe);
+    }
     Err(ToolError::with_hint(
         ErrorCode::InternalError,
         "lua53-64.dll is not loaded in this process",
@@ -320,12 +346,15 @@ impl MockLuaExecutor {
     {
         self.handlers
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(method.into(), Arc::new(handler));
     }
 
     pub fn recorded_calls(&self) -> Vec<(String, Value)> {
-        self.recorded_calls.lock().unwrap().clone()
+        self.recorded_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -338,9 +367,14 @@ impl LuaExecutor for MockLuaExecutor {
     ) -> Pin<Box<dyn Future<Output = ToolResult<Value>> + Send + 'a>> {
         self.recorded_calls
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .push((method.to_string(), params.clone()));
-        let handler = self.handlers.lock().unwrap().get(method).cloned();
+        let handler = self
+            .handlers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(method)
+            .cloned();
         let res = match handler {
             Some(h) => h(params),
             None => match method {

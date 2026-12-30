@@ -1,5 +1,6 @@
 pub mod http;
 
+use crate::ce_sdk::memory_backend::MAX_SINGLE_READ_BYTES;
 use crate::error::{ErrorCode, ToolError, ToolResult};
 use crate::policy::{PolicyEngine, Tier};
 use crate::state::{AppState, RequestLogEvent};
@@ -10,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const MAX_BATCH_COMMANDS: usize = 100;
+pub const MAX_SHELL_OUTPUT_BYTES: usize = 1024 * 1024; // 1 MiB
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
 pub type ToolFuture = Pin<Box<dyn Future<Output = ToolResult<Value>> + Send>>;
@@ -99,18 +101,23 @@ impl ToolRegistry {
             input_schema: json!({ "type": "object", "properties": {} }),
             handler: Arc::new(|state, _| {
                 Box::pin(async move {
-                    let cfg = state.config.read().unwrap().clone();
+                    let cfg = state
+                        .config
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
                     let pid = state.memory.attached_pid();
+                    let active_port = state.active_port();
                     Ok(json!({
                         "success": true,
                         "version": env!("CARGO_PKG_VERSION"),
-                        "port": cfg.port,
+                        "port": active_port,
                         "profile": cfg.profile,
                         "toolset": cfg.toolset,
                         "allow_shell": cfg.allow_shell,
                         "attached_pid": pid,
                         "is_64bit": state.memory.is_64bit(),
-                        "mcp_url": format!("http://127.0.0.1:{}/mcp", cfg.port),
+                        "mcp_url": format!("http://127.0.0.1:{active_port}/mcp"),
                     }))
                 })
             }),
@@ -131,7 +138,11 @@ impl ToolRegistry {
                             "Open a target process in CE first",
                         ));
                     };
-                    let modules = enumerate_process_modules_win32(pid);
+                    let modules = tokio::task::spawn_blocking(move || {
+                        enumerate_process_modules_win32(pid)
+                    })
+                    .await
+                    .unwrap_or_default();
                     let (engine, recommended_toolset, anti_cheat) =
                         classify_engine_from_modules(&modules);
                     Ok(json!({
@@ -162,11 +173,19 @@ impl ToolRegistry {
             handler: Arc::new(|state, args| {
                 Box::pin(async move {
                     let addr = parse_address_arg(&args, "address")?;
-                    let size = args
+                    let size_u64 = args
                         .get("size")
                         .and_then(Value::as_u64)
-                        .ok_or_else(|| ToolError::new(ErrorCode::InvalidParams, "Missing integer 'size'"))?
-                        as usize;
+                        .ok_or_else(|| ToolError::new(ErrorCode::InvalidParams, "Missing integer 'size'"))?;
+                    if size_u64 == 0 {
+                        return Err(ToolError::new(
+                            ErrorCode::InvalidParams,
+                            "'size' must be at least 1 byte",
+                        ));
+                    }
+                    let size = usize::try_from(size_u64).map_err(|_| {
+                        ToolError::new(ErrorCode::InvalidParams, "'size' exceeds addressable range")
+                    })?;
                     let bytes = state.memory.read_bytes(addr, size)?;
                     Ok(json!({
                         "success": true,
@@ -198,6 +217,14 @@ impl ToolRegistry {
                         .get("hex")
                         .and_then(Value::as_str)
                         .ok_or_else(|| ToolError::new(ErrorCode::InvalidParams, "Missing string 'hex'"))?;
+                    // Prevent excessive allocation before parsing hex string
+                    if hex_str.len() > MAX_SINGLE_READ_BYTES * 4 + 64 {
+                        return Err(ToolError::with_hint(
+                            ErrorCode::InvalidParams,
+                            "Hex payload exceeds 16 MiB write cap",
+                            "Split large writes into chunks <= 16 MiB",
+                        ));
+                    }
                     let data = parse_hex_bytes(hex_str)?;
                     let written = state.memory.write_bytes(addr, &data)?;
                     Ok(json!({
@@ -249,7 +276,8 @@ impl ToolRegistry {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string" }
+                    "command": { "type": "string" },
+                    "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 120000 }
                 },
                 "required": ["command"]
             }),
@@ -258,11 +286,63 @@ impl ToolRegistry {
                     let cmd = args
                         .get("command")
                         .and_then(Value::as_str)
-                        .ok_or_else(|| ToolError::new(ErrorCode::InvalidParams, "Missing string 'command'"))?;
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            ToolError::new(ErrorCode::InvalidParams, "Missing non-empty 'command'")
+                        })?;
+                    let timeout_ms = args
+                        .get("timeout_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(15_000)
+                        .clamp(100, 120_000);
+
+                    let mut child = tokio::process::Command::new("cmd");
+                    child
+                        .args(["/C", cmd])
+                        .kill_on_drop(true)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::piped());
+
+                    let output = match tokio::time::timeout(
+                        Duration::from_millis(timeout_ms),
+                        child.output(),
+                    )
+                    .await
+                    {
+                        Ok(Ok(out)) => out,
+                        Ok(Err(e)) => {
+                            return Err(ToolError::new(
+                                ErrorCode::IoError,
+                                format!("Failed to spawn shell command: {e}"),
+                            ));
+                        }
+                        Err(_) => {
+                            return Err(ToolError::with_hint(
+                                ErrorCode::Timeout,
+                                format!("Shell command timed out after {timeout_ms} ms"),
+                                "Increase timeout_ms or run a faster non-interactive command",
+                            ));
+                        }
+                    };
+
+                    let stdout_trunc = output.stdout.len() > MAX_SHELL_OUTPUT_BYTES;
+                    let stderr_trunc = output.stderr.len() > MAX_SHELL_OUTPUT_BYTES;
+                    let stdout = String::from_utf8_lossy(
+                        &output.stdout[..output.stdout.len().min(MAX_SHELL_OUTPUT_BYTES)],
+                    )
+                    .into_owned();
+                    let stderr = String::from_utf8_lossy(
+                        &output.stderr[..output.stderr.len().min(MAX_SHELL_OUTPUT_BYTES)],
+                    )
+                    .into_owned();
                     Ok(json!({
-                        "success": true,
-                        "note": "Shell execution placeholder for Milestone 1",
-                        "command": cmd,
+                        "success": output.status.success(),
+                        "exit_code": output.status.code(),
+                        "stdout": stdout,
+                        "stderr": stderr,
+                        "truncated": stdout_trunc || stderr_trunc,
                     }))
                 })
             }),
@@ -334,11 +414,17 @@ pub fn parse_address_arg(args: &Value, key: &str) -> ToolResult<u64> {
 }
 
 pub fn parse_hex_bytes(input: &str) -> ToolResult<Vec<u8>> {
-    let cleaned: String = input
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != ',' && *c != '-')
-        .collect();
-    let cleaned = cleaned.strip_prefix("0x").or_else(|| cleaned.strip_prefix("0X")).unwrap_or(&cleaned);
+    let mut cleaned = String::with_capacity(input.len());
+    for token in input.split(|c: char| c.is_whitespace() || c == ',' || c == '-') {
+        if token.is_empty() {
+            continue;
+        }
+        let stripped = token
+            .strip_prefix("0x")
+            .or_else(|| token.strip_prefix("0X"))
+            .unwrap_or(token);
+        cleaned.push_str(stripped);
+    }
     if cleaned.is_empty() || !cleaned.len().is_multiple_of(2) {
         return Err(ToolError::with_hint(
             ErrorCode::InvalidParams,
@@ -347,8 +433,10 @@ pub fn parse_hex_bytes(input: &str) -> ToolResult<Vec<u8>> {
         ));
     }
     let mut out = Vec::with_capacity(cleaned.len() / 2);
-    for chunk in cleaned.as_bytes().chunks_exact(2) {
-        let s = std::str::from_utf8(chunk).unwrap();
+    let (chunks, _) = cleaned.as_bytes().as_chunks::<2>();
+    for chunk in chunks {
+        let s = std::str::from_utf8(chunk)
+            .map_err(|_| ToolError::new(ErrorCode::InvalidParams, "Non-ASCII hex input"))?;
         let byte = u8::from_str_radix(s, 16).map_err(|_| {
             ToolError::new(ErrorCode::InvalidParams, format!("Invalid hex byte '{s}'"))
         })?;
@@ -404,23 +492,37 @@ fn enumerate_process_modules_win32(pid: u32) -> Vec<String> {
 
 pub fn classify_engine_from_modules(modules: &[String]) -> (&'static str, &'static str, Vec<&'static str>) {
     let lower: Vec<String> = modules.iter().map(|m| m.to_ascii_lowercase()).collect();
-    let has = |needle: &str| lower.iter().any(|m| m.contains(needle));
+    let any_match = |pred: fn(&str) -> bool| lower.iter().any(|m| pred(m));
 
     let mut anti_cheat = Vec::new();
-    if has("easyanticheat") || has("eac") { anti_cheat.push("EasyAntiCheat"); }
-    if has("battleye") || has("beclient") { anti_cheat.push("BattlEye"); }
-    if has("vanguard") || has("vgk") { anti_cheat.push("Vanguard"); }
+    if any_match(|m| m.contains("easyanticheat") || m.starts_with("eac_") || m == "eac.dll") {
+        anti_cheat.push("EasyAntiCheat");
+    }
+    if any_match(|m| m.contains("battleye") || m.starts_with("beclient")) {
+        anti_cheat.push("BattlEye");
+    }
+    if any_match(|m| m.contains("vanguard") || m == "vgk.sys" || m == "vgc.exe") {
+        anti_cheat.push("Vanguard");
+    }
 
-    if has("gameassembly.dll") {
+    if any_match(|m| m == "gameassembly.dll") {
         ("Unity-IL2CPP", "unity", anti_cheat)
-    } else if has("mono-2.0-bdwgc.dll") || has("mono.dll") {
+    } else if any_match(|m| m == "mono-2.0-bdwgc.dll" || m == "mono.dll" || m.starts_with("mono-2.0-")) {
         ("Unity-Mono", "unity", anti_cheat)
-    } else if has("ue4") || has("ue5") || has("unrealed") {
+    } else if any_match(|m| {
+        m.starts_with("ue4")
+            || m.starts_with("ue5")
+            || m.contains("unrealed")
+            || m.contains("unrealengine")
+            || m.contains("-win64-shipping")
+    }) {
         ("UnrealEngine", "unreal", anti_cheat)
-    } else if has("coreclr.dll") || has("clr.dll") || has("mscorwks.dll") {
+    } else if any_match(|m| m == "coreclr.dll" || m == "clr.dll" || m == "mscorwks.dll") {
         (".NET", "unity", anti_cheat)
-    } else if has("godot") {
+    } else if any_match(|m| m.contains("godot")) {
         ("Godot", "reverse", anti_cheat)
+    } else if any_match(|m| m == "engine2.dll" || m == "tier0.dll" || m == "vstdlib.dll") {
+        ("Source", "reverse", anti_cheat)
     } else {
         ("Native", "reverse", anti_cheat)
     }
@@ -474,7 +576,11 @@ async fn execute_single_tool(
         )
     })?;
 
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let start = Instant::now();
     if let Err(err) = PolicyEngine::check(name, tool.tier, &cfg) {
         state.record_tool_log(RequestLogEvent {
@@ -511,14 +617,76 @@ async fn execute_single_tool(
     res
 }
 
+pub async fn handle_jsonrpc_payload(
+    state: Arc<AppState>,
+    registry: Arc<ToolRegistry>,
+    payload: Value,
+    toolset_override: Option<Vec<String>>,
+) -> Option<Value> {
+    match payload {
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32600, "message": "Invalid Request: empty batch" }
+                }));
+            }
+            if items.len() > MAX_BATCH_COMMANDS {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32600, "message": format!("Invalid Request: batch exceeds {MAX_BATCH_COMMANDS} items") }
+                }));
+            }
+            let mut responses = Vec::new();
+            for item in items {
+                if let Some(resp) = handle_jsonrpc_message(
+                    state.clone(),
+                    registry.clone(),
+                    item,
+                    toolset_override.clone(),
+                )
+                .await
+                {
+                    responses.push(resp);
+                }
+            }
+            if responses.is_empty() {
+                None
+            } else {
+                Some(Value::Array(responses))
+            }
+        }
+        other => handle_jsonrpc_message(state, registry, other, toolset_override).await,
+    }
+}
+
 pub async fn handle_jsonrpc_message(
     state: Arc<AppState>,
     registry: Arc<ToolRegistry>,
     msg: Value,
+    toolset_override: Option<Vec<String>>,
 ) -> Option<Value> {
+    if !msg.is_object() {
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": Value::Null,
+            "error": { "code": -32600, "message": "Invalid Request: expected JSON object" }
+        }));
+    }
+
     let id = msg.get("id").cloned();
-    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+    let method_opt = msg.get("method").and_then(Value::as_str);
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    let Some(method) = method_opt else {
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": id.unwrap_or(Value::Null),
+            "error": { "code": -32600, "message": "Invalid Request: missing string 'method'" }
+        }));
+    };
 
     // Notifications carry no `id` and expect no response body.
     if id.is_none() || method.starts_with("notifications/") {
@@ -539,8 +707,37 @@ pub async fn handle_jsonrpc_message(
         })),
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let toolset = state.config.read().unwrap().toolset.clone();
-            Ok(json!({ "tools": registry.visible_tools(&toolset) }))
+            let toolset = toolset_override.unwrap_or_else(|| {
+                state
+                    .config
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .toolset
+                    .clone()
+            });
+            let all_visible = registry.visible_tools(&toolset);
+            let total = all_visible.len();
+            let offset = params
+                .get("cursor")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<usize>().ok())
+                .or_else(|| params.get("offset").and_then(Value::as_u64).map(|v| v as usize))
+                .unwrap_or(0);
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| (v as usize).max(1));
+
+            let page: Vec<Value> = match limit {
+                Some(lim) => all_visible.into_iter().skip(offset).take(lim).collect(),
+                None => all_visible.into_iter().skip(offset).collect(),
+            };
+            let next_offset = offset.saturating_add(page.len());
+            let mut obj = json!({ "tools": page });
+            if next_offset < total {
+                obj["nextCursor"] = json!(next_offset.to_string());
+            }
+            Ok(obj)
         }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -565,5 +762,43 @@ pub async fn handle_jsonrpc_message(
     match result {
         Ok(res) => Some(json!({ "jsonrpc": "2.0", "id": id, "result": res })),
         Err(err) => Some(json!({ "jsonrpc": "2.0", "id": id, "error": err })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_classify_engine_avoids_eac_substring_false_positives() {
+        let benign = vec![
+            "reach.dll".to_string(),
+            "peace.dll".to_string(),
+            "react.dll".to_string(),
+            "queue4.dll".to_string(),
+        ];
+        let (engine, toolset, ac) = classify_engine_from_modules(&benign);
+        assert_eq!(engine, "Native");
+        assert_eq!(toolset, "reverse");
+        assert!(ac.is_empty(), "benign DLL names must not trigger anti-cheat false positives");
+
+        let eac = vec![
+            "EasyAntiCheat_EOS.dll".to_string(),
+            "GameAssembly.dll".to_string(),
+        ];
+        let (engine, toolset, ac) = classify_engine_from_modules(&eac);
+        assert_eq!(engine, "Unity-IL2CPP");
+        assert_eq!(toolset, "unity");
+        assert_eq!(ac, vec!["EasyAntiCheat"]);
+    }
+
+    #[test]
+    fn test_parse_hex_bytes_handles_prefixed_tokens_and_rejects_bad() {
+        assert_eq!(parse_hex_bytes("90 90").unwrap(), vec![0x90, 0x90]);
+        assert_eq!(parse_hex_bytes("0x90 0x90").unwrap(), vec![0x90, 0x90]);
+        assert_eq!(parse_hex_bytes("0xDE, 0xAD, 0xBE, 0xEF").unwrap(), vec![0xDE, 0xAD, 0xBE, 0xEF]);
+        assert!(parse_hex_bytes("").is_err());
+        assert!(parse_hex_bytes("9").is_err());
+        assert!(parse_hex_bytes("ZZ").is_err());
     }
 }

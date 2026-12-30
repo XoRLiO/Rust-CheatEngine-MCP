@@ -4,8 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 use windows_sys::Win32::System::Memory::{
-    MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+    PAGE_WRITECOPY,
 };
+use windows_sys::Win32::System::Threading::IsWow64Process;
 
 pub const MAX_SINGLE_READ_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
 
@@ -19,9 +22,22 @@ pub struct MemoryRegion {
 
 impl MemoryRegion {
     pub fn is_safe_readable(&self) -> bool {
-        self.state == MEM_COMMIT
-            && (self.protect & PAGE_GUARD) == 0
-            && (self.protect & PAGE_NOACCESS) == 0
+        if self.state != MEM_COMMIT
+            || (self.protect & PAGE_GUARD) != 0
+            || (self.protect & PAGE_NOACCESS) != 0
+        {
+            return false;
+        }
+        let basic = self.protect & 0xFF;
+        matches!(
+            basic,
+            PAGE_READONLY
+                | PAGE_READWRITE
+                | PAGE_WRITECOPY
+                | PAGE_EXECUTE_READ
+                | PAGE_EXECUTE_READWRITE
+                | PAGE_EXECUTE_WRITECOPY
+        )
     }
 }
 
@@ -45,8 +61,19 @@ pub fn validate_read_size(len: usize) -> ToolResult<()> {
     if len > MAX_SINGLE_READ_BYTES {
         return Err(ToolError::with_hint(
             ErrorCode::InvalidParams,
-            format!("Read size {len} exceeds 16 MiB cap ({MAX_SINGLE_READ_BYTES} bytes)"),
-            "Split large reads into chunks <= 16 MiB",
+            format!("Transfer size {len} exceeds 16 MiB cap ({MAX_SINGLE_READ_BYTES} bytes)"),
+            "Split large reads/writes into chunks <= 16 MiB",
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_address_range(addr: u64, len: usize) -> ToolResult<()> {
+    if len > 0 && addr.checked_add((len - 1) as u64).is_none() {
+        return Err(ToolError::with_hint(
+            ErrorCode::InvalidAddress,
+            format!("Address range 0x{addr:X} + {len} overflows 64-bit address space"),
+            "Provide a valid non-wrapping address and size",
         ));
     }
     Ok(())
@@ -69,11 +96,21 @@ impl MemoryBackend for CeMemoryBackend {
     }
 
     fn is_64bit(&self) -> bool {
-        true
+        let Some(handle) = resolve_ce_handle(&self.ef) else {
+            return true;
+        };
+        let mut is_wow64: i32 = 0;
+        let ok = unsafe { IsWow64Process(handle as *mut std::ffi::c_void, &mut is_wow64) };
+        if ok != 0 {
+            is_wow64 == 0
+        } else {
+            true
+        }
     }
 
     fn read_bytes(&self, addr: u64, len: usize) -> ToolResult<Vec<u8>> {
         validate_read_size(len)?;
+        validate_address_range(addr, len)?;
         let handle = resolve_ce_handle(&self.ef)
             .ok_or_else(|| ToolError::with_hint(ErrorCode::NoProcess, "No process attached in Cheat Engine", "Open a process in CE first"))?;
         if len == 0 {
@@ -98,18 +135,20 @@ impl MemoryBackend for CeMemoryBackend {
                 &mut bytes_read,
             )
         };
-        if ok == 0 && bytes_read == 0 {
+        if bytes_read == 0 || (ok == 0 && bytes_read == 0) {
             return Err(ToolError::with_hint(
                 ErrorCode::InvalidAddress,
                 format!("Failed to read {len} bytes at 0x{addr:X}"),
                 "Verify the address is mapped and readable",
             ));
         }
-        buf.truncate(bytes_read);
+        buf.truncate(bytes_read.min(len));
         Ok(buf)
     }
 
     fn write_bytes(&self, addr: u64, data: &[u8]) -> ToolResult<usize> {
+        validate_read_size(data.len())?;
+        validate_address_range(addr, data.len())?;
         let handle = resolve_ce_handle(&self.ef)
             .ok_or_else(|| ToolError::with_hint(ErrorCode::NoProcess, "No process attached in Cheat Engine", "Open a process in CE first"))?;
         if data.is_empty() {
@@ -203,24 +242,26 @@ impl MockMemoryBackend {
     }
 
     pub fn set_pid(&self, pid: Option<u32>) {
-        *self.pid.write().unwrap() = pid;
+        *self.pid.write().unwrap_or_else(|e| e.into_inner()) = pid;
     }
 
     pub fn add_region(&self, region: MemoryRegion) {
-        self.regions.write().unwrap().push(region);
+        self.regions.write().unwrap_or_else(|e| e.into_inner()).push(region);
     }
 
     pub fn seed(&self, addr: u64, data: &[u8]) {
-        let mut mem = self.memory.write().unwrap();
+        let mut mem = self.memory.write().unwrap_or_else(|e| e.into_inner());
         for (i, b) in data.iter().enumerate() {
-            mem.insert(addr + i as u64, *b);
+            if let Some(a) = addr.checked_add(i as u64) {
+                mem.insert(a, *b);
+            }
         }
     }
 }
 
 impl MemoryBackend for MockMemoryBackend {
     fn attached_pid(&self) -> Option<u32> {
-        *self.pid.read().unwrap()
+        *self.pid.read().unwrap_or_else(|e| e.into_inner())
     }
 
     fn is_64bit(&self) -> bool {
@@ -229,6 +270,7 @@ impl MemoryBackend for MockMemoryBackend {
 
     fn read_bytes(&self, addr: u64, len: usize) -> ToolResult<Vec<u8>> {
         validate_read_size(len)?;
+        validate_address_range(addr, len)?;
         if self.attached_pid().is_none() {
             return Err(ToolError::with_hint(
                 ErrorCode::NoProcess,
@@ -236,7 +278,7 @@ impl MemoryBackend for MockMemoryBackend {
                 "Call open_process first",
             ));
         }
-        let mem = self.memory.read().unwrap();
+        let mem = self.memory.read().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::with_capacity(len);
         for i in 0..len {
             let byte = mem.get(&(addr + i as u64)).copied().unwrap_or(0);
@@ -246,6 +288,8 @@ impl MemoryBackend for MockMemoryBackend {
     }
 
     fn write_bytes(&self, addr: u64, data: &[u8]) -> ToolResult<usize> {
+        validate_read_size(data.len())?;
+        validate_address_range(addr, data.len())?;
         if self.attached_pid().is_none() {
             return Err(ToolError::with_hint(
                 ErrorCode::NoProcess,
@@ -253,7 +297,7 @@ impl MemoryBackend for MockMemoryBackend {
                 "Call open_process first",
             ));
         }
-        let mut mem = self.memory.write().unwrap();
+        let mut mem = self.memory.write().unwrap_or_else(|e| e.into_inner());
         for (i, b) in data.iter().enumerate() {
             mem.insert(addr + i as u64, *b);
         }
@@ -268,7 +312,7 @@ impl MemoryBackend for MockMemoryBackend {
                 "Call open_process first",
             ));
         }
-        Ok(self.regions.read().unwrap().clone())
+        Ok(self.regions.read().unwrap_or_else(|e| e.into_inner()).clone())
     }
 }
 
@@ -320,5 +364,44 @@ mod tests {
         assert_eq!(mock.read_bytes(0x4000, 5).unwrap(), b"HELLO");
         assert_eq!(mock.write_bytes(0x4000, b"WORLD").unwrap(), 5);
         assert_eq!(mock.read_bytes(0x4000, 5).unwrap(), b"WORLD");
+    }
+
+    #[test]
+    fn test_memory_backend_rejects_u64_address_overflow_and_large_writes() {
+        let mock = MockMemoryBackend::new(Some(100), true);
+        let err_read = mock
+            .read_bytes(u64::MAX - 2, 10)
+            .expect_err("must reject 64-bit address wraparound on read");
+        assert_eq!(err_read.error_code, ErrorCode::InvalidAddress);
+
+        let err_write = mock
+            .write_bytes(u64::MAX - 1, &[1, 2, 3, 4])
+            .expect_err("must reject 64-bit address wraparound on write");
+        assert_eq!(err_write.error_code, ErrorCode::InvalidAddress);
+
+        let huge = vec![0u8; MAX_SINGLE_READ_BYTES + 1];
+        let err_cap = mock
+            .write_bytes(0x1000, &huge)
+            .expect_err("must reject > 16 MiB write");
+        assert_eq!(err_cap.error_code, ErrorCode::InvalidParams);
+    }
+
+    #[test]
+    fn test_memory_region_rejects_zero_and_execute_only_protect() {
+        use windows_sys::Win32::System::Memory::PAGE_EXECUTE;
+        let zero = MemoryRegion {
+            base: 0x1000,
+            size: 0x1000,
+            state: MEM_COMMIT,
+            protect: 0,
+        };
+        let exec_only = MemoryRegion {
+            base: 0x2000,
+            size: 0x1000,
+            state: MEM_COMMIT,
+            protect: PAGE_EXECUTE,
+        };
+        assert!(!zero.is_safe_readable());
+        assert!(!exec_only.is_safe_readable());
     }
 }

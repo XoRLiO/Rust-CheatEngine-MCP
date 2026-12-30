@@ -64,9 +64,20 @@ impl Config {
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
+        let tmp_name = format!(
+            "{}.{}.tmp",
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("config.json"),
+            uuid::Uuid::new_v4().simple()
+        );
+        let tmp = path.with_file_name(tmp_name);
         std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, path)
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Ok(())
     }
 }
 

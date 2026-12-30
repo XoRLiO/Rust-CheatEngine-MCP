@@ -247,3 +247,273 @@ async fn test_batch_commands_executes_multiple_tools_in_one_call() {
     assert_eq!(results[1]["success"], true);
     assert_eq!(results[1]["hex"], "DE AD BE EF");
 }
+
+#[tokio::test]
+async fn test_batch_commands_cannot_bypass_policy_or_allow_shell() {
+    let (_state, full_no_shell) = test_app(Profile::Full, false);
+    let (status, resp, _) = send_json(
+        full_no_shell,
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/call",
+            "params": {
+                "name": "batch_commands",
+                "arguments": {
+                    "commands": [
+                        { "tool": "run_command", "arguments": { "command": "echo pwned" } },
+                        { "tool": "batch_commands", "arguments": { "commands": [] } }
+                    ]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let inner: Value =
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let results = inner["results"].as_array().unwrap();
+    assert_eq!(results[0]["error_code"], "PERMISSION_DENIED");
+    assert_eq!(results[1]["error_code"], "INVALID_PARAMS");
+}
+
+#[tokio::test]
+async fn test_mcp_rejects_dns_rebinding_foreign_origin_and_enforces_bearer() {
+    let (state, router) = test_app(Profile::Full, false);
+
+    // Foreign Host on /mcp must be rejected (DNS rebinding protection)
+    let req_host = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::HOST, "rebind.evil.example:8765")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(req_host).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Foreign Origin on /mcp must be rejected
+    let req_origin = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::HOST, "127.0.0.1:8765")
+        .header(header::ORIGIN, "https://evil.example")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(req_origin).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Missing Host header must be rejected
+    let req_no_host = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(req_no_host).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Enable Bearer auth token and verify /mcp requires it
+    state.config.write().unwrap().auth_token = Some("top-secret-token".to_string());
+    let req_unauth = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::HOST, "127.0.0.1:8765")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(req_unauth).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let req_auth = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::HOST, "127.0.0.1:8765")
+        .header(header::AUTHORIZATION, "Bearer top-secret-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+        .unwrap();
+    assert_eq!(
+        router.oneshot(req_auth).await.unwrap().status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn test_mcp_toolset_query_pagination_and_jsonrpc_batch() {
+    let (_state, router) = test_app(Profile::Full, false);
+
+    // ?toolset=minimal filters tools/list for that request
+    let (status, resp, _) = send_json(
+        router.clone(),
+        "/mcp?toolset=minimal",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tools = resp["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().all(|t| t["name"] != "run_command" && t["name"] != "auto_identify_engine"));
+
+    // Pagination via limit + cursor
+    let (status, page1, _) = send_json(
+        router.clone(),
+        "/mcp",
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": { "limit": 2 } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page1["result"]["tools"].as_array().unwrap().len(), 2);
+    let cursor = page1["result"]["nextCursor"].as_str().expect("nextCursor");
+
+    let (status, page2, _) = send_json(
+        router.clone(),
+        "/mcp",
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": { "cursor": cursor, "limit": 2 } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page2["result"]["tools"].as_array().unwrap().len(), 2);
+
+    // JSON-RPC 2.0 batch array
+    let (status, batch_resp, _) = send_json(
+        router.clone(),
+        "/mcp",
+        json!([
+            { "jsonrpc": "2.0", "id": 10, "method": "ping" },
+            { "jsonrpc": "2.0", "method": "notifications/initialized" },
+            { "jsonrpc": "2.0", "id": 11, "method": "ping" }
+        ]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = batch_resp.as_array().expect("batch array response");
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["id"], 10);
+    assert_eq!(arr[1]["id"], 11);
+
+    // read_memory with size 0 must return INVALID_PARAMS
+    let (status, zero_resp, _) = send_json(
+        router,
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": { "name": "read_memory", "arguments": { "address": "0x1000", "size": 0 } }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(zero_resp["result"]["isError"], true);
+    let inner: Value =
+        serde_json::from_str(zero_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["error_code"], "INVALID_PARAMS");
+}
+
+#[tokio::test]
+async fn test_web_ui_security_headers_port_validation_and_csrf_guards() {
+    let (state, router) = test_app(Profile::Full, false);
+
+    // Security headers on /ui
+    let req_ui = Request::builder()
+        .method("GET")
+        .uri(format!("/ui?token={}", state.session_token))
+        .header(header::HOST, "127.0.0.1:8765")
+        .body(Body::empty())
+        .unwrap();
+    let resp_ui = router.clone().oneshot(req_ui).await.unwrap();
+    assert_eq!(resp_ui.status(), StatusCode::OK);
+    assert_eq!(resp_ui.headers().get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+    assert_eq!(resp_ui.headers().get(header::REFERRER_POLICY).unwrap(), "no-referrer");
+    assert_eq!(resp_ui.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+    let cookie_pair = resp_ui
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Cross-site Sec-Fetch-Site must be rejected even with valid cookie
+    let req_sfs = Request::builder()
+        .method("POST")
+        .uri("/ui/api/config")
+        .header(header::HOST, "127.0.0.1:8765")
+        .header(header::COOKIE, &cookie_pair)
+        .header("sec-fetch-site", "cross-site")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"allow_shell":true}"#))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(req_sfs).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Foreign Referer must be rejected
+    let req_ref = Request::builder()
+        .method("POST")
+        .uri("/ui/api/config")
+        .header(header::HOST, "127.0.0.1:8765")
+        .header(header::COOKIE, &cookie_pair)
+        .header(header::REFERER, "https://evil.example/page")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"allow_shell":true}"#))
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(req_ref).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // port = 0 must be rejected with 400 Bad Request
+    let req_port0 = Request::builder()
+        .method("POST")
+        .uri("/ui/api/config")
+        .header(header::HOST, "127.0.0.1:8765")
+        .header(header::COOKIE, &cookie_pair)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"port":0}"#))
+        .unwrap();
+    assert_eq!(
+        router.oneshot(req_port0).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn test_run_command_executes_when_allow_shell_enabled() {
+    let (_state, router) = test_app(Profile::Full, true);
+    let (status, resp, _) = send_json(
+        router,
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 200,
+            "method": "tools/call",
+            "params": {
+                "name": "run_command",
+                "arguments": { "command": "echo rust_ce_mcp_ok" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resp["result"]["isError"], false);
+    let inner: Value =
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["success"], true);
+    assert_eq!(inner["exit_code"], 0);
+    assert!(inner["stdout"].as_str().unwrap().contains("rust_ce_mcp_ok"));
+}

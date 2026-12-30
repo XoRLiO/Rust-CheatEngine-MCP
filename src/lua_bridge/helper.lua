@@ -22,7 +22,7 @@ local function is_array(t)
     local max = 0
     local count = 0
     for k in pairs(t) do
-        if type(k) ~= "number" or k <= 0 or math.floor(k) ~= k then
+        if type(k) ~= "number" or k <= 0 or k == math.huge or math.floor(k) ~= k then
             return false, 0
         end
         if k > max then max = k end
@@ -46,7 +46,7 @@ local function json_encode(v, depth)
         if math.type and math.type(v) == "integer" then
             return tostring(v)
         end
-        return string.format("%.14g", v)
+        return string.format("%.17g", v)
     elseif tv == "string" then
         return '"' .. escape_str(v) .. '"'
     elseif tv == "table" then
@@ -71,11 +71,12 @@ local function json_encode(v, depth)
     end
 end
 
--- Minimal RFC 8259 JSON decoder
+-- Minimal RFC 8259 JSON decoder with nesting cap and UTF-16 surrogate pair support
 local function json_decode(str)
     if type(str) ~= "string" or str == "" then return {} end
     local pos = 1
     local len = #str
+    local MAX_DEPTH = 64
 
     local function skip_ws()
         local _, e = str:find("^[ \t\r\n]+", pos)
@@ -94,6 +95,7 @@ local function json_decode(str)
                 return table.concat(out)
             elseif c == '\\' then
                 pos = pos + 1
+                if pos > len then error("unterminated escape sequence") end
                 local esc = str:sub(pos, pos)
                 pos = pos + 1
                 if esc == '"' or esc == '\\' or esc == '/' then out[#out + 1] = esc
@@ -104,12 +106,25 @@ local function json_decode(str)
                 elseif esc == 't' then out[#out + 1] = '\t'
                 elseif esc == 'u' then
                     local hex = str:sub(pos, pos + 3)
+                    if #hex < 4 then error("incomplete \\u escape") end
                     pos = pos + 4
-                    local code = tonumber(hex, 16) or 63
-                    if utf8 and utf8.char then
+                    local code = tonumber(hex, 16)
+                    if not code then error("invalid \\u escape: " .. hex) end
+                    -- Decode UTF-16 surrogate pair into a single Unicode scalar value
+                    if code >= 0xD800 and code <= 0xDBFF and str:sub(pos, pos + 1) == "\\u" then
+                        local lo_hex = str:sub(pos + 2, pos + 5)
+                        local lo = tonumber(lo_hex, 16)
+                        if lo and lo >= 0xDC00 and lo <= 0xDFFF then
+                            pos = pos + 6
+                            code = 0x10000 + ((code - 0xD800) * 0x400) + (lo - 0xDC00)
+                        end
+                    end
+                    if utf8 and utf8.char and (code < 0xD800 or code > 0xDFFF) then
                         out[#out + 1] = utf8.char(code)
+                    elseif code < 128 then
+                        out[#out + 1] = string.char(code)
                     else
-                        out[#out + 1] = code < 128 and string.char(code) or "?"
+                        out[#out + 1] = "?"
                     end
                 else
                     out[#out + 1] = esc
@@ -126,11 +141,12 @@ local function json_decode(str)
         local s, e = str:find("^-?%d+%.?%d*[eE]?[+-]?%d*", pos)
         if not s then error("invalid JSON number at " .. pos) end
         local n = tonumber(str:sub(s, e))
+        if n == nil then error("invalid JSON number syntax at " .. pos) end
         pos = e + 1
         return n
     end
 
-    local function parse_array()
+    local function parse_array(depth)
         pos = pos + 1
         local arr = {}
         skip_ws()
@@ -140,7 +156,7 @@ local function json_decode(str)
         end
         while true do
             skip_ws()
-            arr[#arr + 1] = parse_value()
+            arr[#arr + 1] = parse_value(depth + 1)
             skip_ws()
             local c = str:sub(pos, pos)
             if c == ']' then
@@ -154,7 +170,7 @@ local function json_decode(str)
         end
     end
 
-    local function parse_object()
+    local function parse_object(depth)
         pos = pos + 1
         local obj = {}
         skip_ws()
@@ -170,7 +186,7 @@ local function json_decode(str)
             if str:sub(pos, pos) ~= ':' then error("expected ':' at " .. pos) end
             pos = pos + 1
             skip_ws()
-            obj[k] = parse_value()
+            obj[k] = parse_value(depth + 1)
             skip_ws()
             local c = str:sub(pos, pos)
             if c == '}' then
@@ -184,23 +200,46 @@ local function json_decode(str)
         end
     end
 
-    parse_value = function()
+    parse_value = function(depth)
+        depth = depth or 0
+        if depth > MAX_DEPTH then error("JSON nesting too deep") end
         skip_ws()
         local c = str:sub(pos, pos)
         if c == '"' then return parse_string()
-        elseif c == '{' then return parse_object()
-        elseif c == '[' then return parse_array()
+        elseif c == '{' then return parse_object(depth)
+        elseif c == '[' then return parse_array(depth)
         elseif c == 't' and str:sub(pos, pos + 3) == 'true' then pos = pos + 4; return true
         elseif c == 'f' and str:sub(pos, pos + 4) == 'false' then pos = pos + 5; return false
         elseif c == 'n' and str:sub(pos, pos + 3) == 'null' then pos = pos + 4; return nil
         else return parse_number() end
     end
 
-    return parse_value()
+    return parse_value(0)
+end
+
+local function to_hex(n)
+    if type(n) ~= "number" then return nil end
+    if math.type and math.type(n) == "integer" then
+        return string.format("0x%X", n)
+    end
+    return string.format("0x%X", math.floor(n))
+end
+
+local function parse_addr(v)
+    if type(v) == "number" then return v end
+    if type(v) == "string" then
+        local trimmed = v:match("^%s*(.-)%s*$")
+        local hex = trimmed:match("^0[xX](%x+)$")
+        if hex then return tonumber(hex, 16) end
+        return tonumber(trimmed, 10)
+    end
+    return nil
 end
 
 M.json_encode = json_encode
 M.json_decode = json_decode
+M.to_hex = to_hex
+M.parse_addr = parse_addr
 
 local handlers = {}
 
@@ -241,7 +280,8 @@ handlers.evaluate_lua = function(params)
             error = tostring(load_err),
         }
     end
-    local packed = table.pack(xpcall(fn, debug.traceback))
+    local err_handler = (debug and debug.traceback) or tostring
+    local packed = table.pack(xpcall(fn, err_handler))
     if not packed[1] then
         return {
             success = false,
@@ -252,7 +292,11 @@ handlers.evaluate_lua = function(params)
     if packed.n <= 1 then
         return { success = true, result = nil }
     elseif packed.n == 2 then
-        return { success = true, result = packed[2] }
+        local out = { success = true, result = packed[2] }
+        if type(packed[2]) == "number" and math.type and math.type(packed[2]) == "integer" then
+            out.result_hex = to_hex(packed[2])
+        end
+        return out
     else
         local values = {}
         for i = 2, packed.n do
@@ -272,10 +316,19 @@ handlers.open_process = function(params)
     end
     openProcess(target)
     local pid = (getOpenedProcessID and getOpenedProcessID()) or 0
+    if pid == 0 then
+        return {
+            success = false,
+            error_code = "NO_PROCESS",
+            error = "Failed to open process: " .. tostring(target),
+            hint = "Verify the process name or PID exists and CE has permission to open it",
+        }
+    end
     return { success = true, pid = pid }
 end
 
 function M.dispatch(method, params_json)
+    local err_handler = (debug and debug.traceback) or tostring
     local ok, result = xpcall(function()
         local handler = handlers[method]
         if not handler then
@@ -287,7 +340,7 @@ function M.dispatch(method, params_json)
         end
         local params = json_decode(params_json or "{}")
         return handler(params)
-    end, debug.traceback)
+    end, err_handler)
 
     if not ok then
         return json_encode({

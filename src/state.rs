@@ -4,8 +4,9 @@ use crate::lua_bridge::LuaExecutor;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestLogEvent {
@@ -36,6 +37,8 @@ pub struct AppState {
     pub mcp_notifications: broadcast::Sender<String>,
     pub recent_logs: Mutex<VecDeque<RequestLogEvent>>,
     pub server_running: RwLock<bool>,
+    pub bound_port: AtomicU16,
+    pub shutdown_tx: watch::Sender<bool>,
 }
 
 impl AppState {
@@ -47,7 +50,9 @@ impl AppState {
     ) -> Arc<Self> {
         let (ui_events, _) = broadcast::channel(256);
         let (mcp_notifications, _) = broadcast::channel(64);
+        let (shutdown_tx, _) = watch::channel(false);
         let session_token = uuid::Uuid::new_v4().simple().to_string();
+        let initial_port = config.port;
         Arc::new(Self {
             config: RwLock::new(config),
             config_path,
@@ -58,12 +63,14 @@ impl AppState {
             mcp_notifications,
             recent_logs: Mutex::new(VecDeque::with_capacity(200)),
             server_running: RwLock::new(false),
+            bound_port: AtomicU16::new(initial_port),
+            shutdown_tx,
         })
     }
 
     pub fn record_tool_log(&self, event: RequestLogEvent) {
         {
-            let mut logs = self.recent_logs.lock().unwrap();
+            let mut logs = self.recent_logs.lock().unwrap_or_else(|e| e.into_inner());
             if logs.len() >= 200 {
                 logs.pop_front();
             }
@@ -81,19 +88,36 @@ impl AppState {
         let _ = self.mcp_notifications.send(msg);
     }
 
+    pub fn configured_port(&self) -> u16 {
+        self.config.read().unwrap_or_else(|e| e.into_inner()).port
+    }
+
+    pub fn active_port(&self) -> u16 {
+        let bp = self.bound_port.load(Ordering::Acquire);
+        if bp != 0 { bp } else { self.configured_port() }
+    }
+
     pub fn current_port(&self) -> u16 {
-        self.config.read().unwrap().port
+        self.active_port()
     }
 
     pub fn mcp_url(&self) -> String {
-        format!("http://127.0.0.1:{}/mcp", self.current_port())
+        format!("http://127.0.0.1:{}/mcp", self.active_port())
     }
 
     pub fn dashboard_url(&self) -> String {
         format!(
             "http://127.0.0.1:{}/ui?token={}",
-            self.current_port(),
+            self.active_port(),
             self.session_token
         )
+    }
+
+    pub fn signal_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+
+    pub fn reset_shutdown(&self) {
+        let _ = self.shutdown_tx.send(false);
     }
 }

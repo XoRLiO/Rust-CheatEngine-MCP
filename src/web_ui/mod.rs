@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::convert::Infallible;
 use std::sync::Arc;
+use tokio::sync::watch;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
@@ -31,34 +32,109 @@ struct ConfigPatch {
     auth_token: Option<Option<String>>,
 }
 
-fn is_allowed_host(host: &str) -> bool {
-    let bare = if let Some(rest) = host.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host.split(':').next().unwrap_or("")
-    };
-    matches!(bare, "127.0.0.1" | "localhost" | "::1")
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
-fn is_allowed_origin(origin: &str) -> bool {
-    let without_scheme = origin
+pub(crate) fn is_allowed_host(host: &str) -> bool {
+    if host.is_empty()
+        || host
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b'@' | b'/' | b'?' | b'#'))
+    {
+        return false;
+    }
+    let lower = host.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if addr != "::1" {
+            return false;
+        }
+        return match after {
+            "" => true,
+            s => s
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok()),
+        };
+    }
+    match lower.split_once(':') {
+        Some((h, p)) => {
+            matches!(h, "127.0.0.1" | "localhost") && !p.is_empty() && p.parse::<u16>().is_ok()
+        }
+        None => matches!(lower.as_str(), "127.0.0.1" | "localhost"),
+    }
+}
+
+pub(crate) fn is_allowed_origin(origin: &str) -> bool {
+    let rest = origin
         .strip_prefix("http://")
         .or_else(|| origin.strip_prefix("https://"));
-    let Some(rest) = without_scheme else {
+    let Some(host_port) = rest else {
         return false;
     };
-    let host_port = rest.split('/').next().unwrap_or("");
     is_allowed_host(host_port)
 }
 
-fn check_host_and_origin(headers: &HeaderMap) -> bool {
-    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
-        if !is_allowed_host(host) {
+fn is_allowed_referer(referer: &str) -> bool {
+    let rest = referer
+        .strip_prefix("http://")
+        .or_else(|| referer.strip_prefix("https://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    is_allowed_host(authority)
+}
+
+/// Validates `Host` (mandatory, localhost/loopback only) and optional `Origin`
+/// to prevent DNS rebinding and cross-origin attacks.
+pub(crate) fn check_host_and_origin(headers: &HeaderMap) -> bool {
+    let Some(host_val) = headers.get(header::HOST) else {
+        return false;
+    };
+    let Ok(host) = host_val.to_str() else {
+        return false;
+    };
+    if !is_allowed_host(host) {
+        return false;
+    }
+    if let Some(origin_val) = headers.get(header::ORIGIN) {
+        let Ok(origin) = origin_val.to_str() else {
+            return false;
+        };
+        if !is_allowed_origin(origin) {
             return false;
         }
     }
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        if !is_allowed_origin(origin) {
+    true
+}
+
+fn check_state_changing_headers(headers: &HeaderMap) -> bool {
+    if !check_host_and_origin(headers) {
+        return false;
+    }
+    if let Some(referer_val) = headers.get(header::REFERER) {
+        let Ok(referer) = referer_val.to_str() else {
+            return false;
+        };
+        if !is_allowed_referer(referer) {
+            return false;
+        }
+    }
+    if let Some(sfs_val) = headers.get("sec-fetch-site") {
+        let Ok(sfs) = sfs_val.to_str() else {
+            return false;
+        };
+        if !matches!(sfs, "same-origin" | "none") {
             return false;
         }
     }
@@ -71,13 +147,48 @@ fn has_valid_session_cookie(state: &AppState, headers: &HeaderMap) -> bool {
     };
     for part in cookie_hdr.split(';') {
         let mut kv = part.trim().splitn(2, '=');
-        if let (Some(k), Some(v)) = (kv.next(), kv.next()) {
-            if k == SESSION_COOKIE_NAME && v == state.session_token {
-                return true;
-            }
+        if let (Some(k), Some(v)) = (kv.next(), kv.next())
+            && k == SESSION_COOKIE_NAME
+            && constant_time_eq(v.as_bytes(), state.session_token.as_bytes())
+        {
+            return true;
         }
     }
     false
+}
+
+fn apply_ui_security_headers(resp: &mut Response) {
+    let hdrs = resp.headers_mut();
+    hdrs.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    hdrs.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    hdrs.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    hdrs.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    hdrs.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        ),
+    );
+}
+
+pub(crate) async fn wait_for_shutdown(mut rx: watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
 }
 
 async fn ui_index(
@@ -89,7 +200,7 @@ async fn ui_index(
         return (StatusCode::FORBIDDEN, "Forbidden host/origin").into_response();
     }
     if let Some(tok) = q.token.as_deref() {
-        if tok == state.session_token {
+        if constant_time_eq(tok.as_bytes(), state.session_token.as_bytes()) {
             let cookie = format!(
                 "{SESSION_COOKIE_NAME}={}; Path=/; HttpOnly; SameSite=Strict",
                 state.session_token
@@ -98,30 +209,36 @@ async fn ui_index(
             if let Ok(hv) = HeaderValue::from_str(&cookie) {
                 resp.headers_mut().insert(header::SET_COOKIE, hv);
             }
+            apply_ui_security_headers(&mut resp);
             return resp;
         }
         return (StatusCode::FORBIDDEN, "Invalid dashboard token").into_response();
     }
     if has_valid_session_cookie(&state, &headers) {
-        return Html(DASHBOARD_HTML).into_response();
+        let mut resp = Html(DASHBOARD_HTML).into_response();
+        apply_ui_security_headers(&mut resp);
+        return resp;
     }
-    (
+    let mut resp = (
         StatusCode::FORBIDDEN,
         Html("<h1>Session required</h1><p>Open the dashboard via Cheat Engine: <b>Plugins &rarr; MCP: Open Dashboard</b>.</p>"),
     )
-        .into_response()
+        .into_response();
+    apply_ui_security_headers(&mut resp);
+    resp
 }
 
 async fn ui_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if !check_host_and_origin(&headers) || !has_valid_session_cookie(&state, &headers) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let active_port = state.active_port();
     Json(json!({
-        "running": *state.server_running.read().unwrap(),
-        "port": cfg.port,
-        "mcp_url": format!("http://127.0.0.1:{}/mcp", cfg.port),
-        "sse_url": format!("http://127.0.0.1:{}/sse", cfg.port),
+        "running": *state.server_running.read().unwrap_or_else(|e| e.into_inner()),
+        "port": active_port,
+        "mcp_url": format!("http://127.0.0.1:{active_port}/mcp"),
+        "sse_url": format!("http://127.0.0.1:{active_port}/sse"),
         "attached_pid": state.memory.attached_pid(),
         "is_64bit": state.memory.is_64bit(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -136,7 +253,7 @@ async fn ui_get_config(State(state): State<Arc<AppState>>, headers: HeaderMap) -
     if !check_host_and_origin(&headers) || !has_valid_session_cookie(&state, &headers) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
-    let cfg = state.config.read().unwrap().clone();
+    let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     Json(cfg).into_response()
 }
 
@@ -145,20 +262,37 @@ async fn ui_update_config(
     headers: HeaderMap,
     Json(patch): Json<ConfigPatch>,
 ) -> Response {
-    if !check_host_and_origin(&headers) || !has_valid_session_cookie(&state, &headers) {
+    if !check_state_changing_headers(&headers) || !has_valid_session_cookie(&state, &headers) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
+    if patch.port == Some(0) {
+        return (StatusCode::BAD_REQUEST, "Port must be between 1 and 65535").into_response();
+    }
     let updated = {
-        let mut cfg = state.config.write().unwrap();
-        if let Some(p) = patch.port { cfg.port = p; }
-        if let Some(a) = patch.auto_start { cfg.auto_start = a; }
-        if let Some(prof) = patch.profile { cfg.profile = prof; }
-        if let Some(ts) = patch.toolset { cfg.toolset = ts; }
-        if let Some(sh) = patch.allow_shell { cfg.allow_shell = sh; }
-        if let Some(tok) = patch.auth_token { cfg.auth_token = tok; }
+        let mut cfg = state.config.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = patch.port {
+            cfg.port = p;
+        }
+        if let Some(a) = patch.auto_start {
+            cfg.auto_start = a;
+        }
+        if let Some(prof) = patch.profile {
+            cfg.profile = prof;
+        }
+        if let Some(ts) = patch.toolset {
+            cfg.toolset = ts;
+        }
+        if let Some(sh) = patch.allow_shell {
+            cfg.allow_shell = sh;
+        }
+        if let Some(tok) = patch.auth_token {
+            cfg.auth_token = tok.filter(|s| !s.is_empty());
+        }
         cfg.clone()
     };
-    let _ = updated.save(&state.config_path);
+    if let Err(e) = updated.save(&state.config_path) {
+        crate::log_line(&format!("[WARN] Failed to save config: {e}"));
+    }
     let _ = state.ui_events.send(UiEvent::ConfigUpdated {
         profile: format!("{:?}", updated.profile).to_lowercase(),
         toolset: updated.toolset.clone(),
@@ -172,7 +306,13 @@ async fn ui_logs(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
     if !check_host_and_origin(&headers) || !has_valid_session_cookie(&state, &headers) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
-    let logs: Vec<_> = state.recent_logs.lock().unwrap().iter().cloned().collect();
+    let logs: Vec<_> = state
+        .recent_logs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect();
     Json(logs).into_response()
 }
 
@@ -181,13 +321,19 @@ async fn ui_events(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
     let rx = state.ui_events.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
-        Ok(ev) => serde_json::to_string(&ev)
-            .ok()
-            .map(|data| Ok::<Event, Infallible>(Event::default().data(data))),
-        Err(_) => None,
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+    let shutdown_rx = state.shutdown_tx.subscribe();
+    let stream = futures_util::StreamExt::take_until(
+        BroadcastStream::new(rx).filter_map(|msg| match msg {
+            Ok(ev) => serde_json::to_string(&ev)
+                .ok()
+                .map(|data| Ok::<Event, Infallible>(Event::default().data(data))),
+            Err(_) => None,
+        }),
+        wait_for_shutdown(shutdown_rx),
+    );
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -198,4 +344,38 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/ui/api/config", get(ui_get_config).post(ui_update_config))
         .route("/ui/api/logs", get(ui_logs))
         .route("/ui/events", get(ui_events))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_host_and_origin_validation_blocks_bypasses() {
+        assert!(is_allowed_host("127.0.0.1"));
+        assert!(is_allowed_host("127.0.0.1:8765"));
+        assert!(is_allowed_host("localhost:8765"));
+        assert!(is_allowed_host("LOCALHOST"));
+        assert!(is_allowed_host("[::1]"));
+        assert!(is_allowed_host("[::1]:8765"));
+
+        // Bypass attempts must be rejected
+        assert!(!is_allowed_host(""));
+        assert!(!is_allowed_host("127.0.0.1.evil.com"));
+        assert!(!is_allowed_host("127.0.0.1:80@evil.com"));
+        assert!(!is_allowed_host("127.0.0.1:99999"));
+        assert!(!is_allowed_host("127.0.0.1:8765:extra"));
+        assert!(!is_allowed_host("[::1]evil.com"));
+        assert!(!is_allowed_host("[::1]:notaport"));
+
+        assert!(is_allowed_origin("http://127.0.0.1:8765"));
+        assert!(is_allowed_origin("https://localhost:8765"));
+        assert!(!is_allowed_origin("http://127.0.0.1:80@evil.com"));
+        assert!(!is_allowed_origin("http://127.0.0.1:8765/path"));
+        assert!(!is_allowed_origin("null"));
+
+        // Missing Host header must be rejected
+        let empty = HeaderMap::new();
+        assert!(!check_host_and_origin(&empty));
+    }
 }

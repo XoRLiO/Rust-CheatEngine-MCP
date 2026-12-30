@@ -566,7 +566,8 @@
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     function showToast(msg, variant = 'success') {
@@ -753,6 +754,9 @@
     }
 
     async function init() {
+      if (window.location.search.includes('token=')) {
+        window.history.replaceState(null, '', '/ui');
+      }
       await loadStatus(true);
       try {
         const lr = await fetch('/ui/api/logs');

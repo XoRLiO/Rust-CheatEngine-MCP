@@ -15,8 +15,10 @@ use lua_bridge::{LuaApi, LuaExecutor, MockLuaExecutor, execute_on_lua_state};
 use mcp::ToolRegistry;
 use state::AppState;
 use std::ffi::{c_char, c_int, c_void};
+use std::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -25,6 +27,7 @@ static PLUGIN_NAME: &[u8] = b"Rust-CheatEngine-MCP v0.1.0 (XoRLiO - https://xorl
 static MENU_START_STOP: &[u8] = b"MCP: Start / Stop\0";
 static MENU_OPEN_DASHBOARD: &[u8] = b"MCP: Open Dashboard\0";
 static MENU_COPY_URL: &[u8] = b"MCP: Copy MCP URL\0";
+static EMPTY_CSTR: &[u8] = b"\0";
 
 struct RunningServer {
     shutdown_tx: Option<oneshot::Sender<()>>,
@@ -39,7 +42,11 @@ struct PluginRuntime {
     server: Mutex<Option<RunningServer>>,
 }
 
-static RUNTIME: OnceLock<PluginRuntime> = OnceLock::new();
+static RUNTIME: Mutex<Option<Arc<PluginRuntime>>> = Mutex::new(None);
+
+fn current_runtime() -> Option<Arc<PluginRuntime>> {
+    RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 pub fn log_line(msg: &str) {
     let path = Config::default_log_path();
@@ -56,15 +63,26 @@ pub fn log_line(msg: &str) {
     }
 }
 
-fn start_http_server(rt: &PluginRuntime) {
-    let mut guard = rt.server.lock().unwrap();
-    if guard.is_some() {
-        return;
+fn start_http_server(rt: &PluginRuntime) -> bool {
+    let mut guard = rt.server.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.as_ref() {
+        let still_running = existing
+            .thread
+            .as_ref()
+            .is_some_and(|h| !h.is_finished());
+        if still_running {
+            return true;
+        }
+        // Previous server thread already exited (e.g. bind error); clear stale handle.
+        *guard = None;
     }
+
     let state = rt.state.clone();
     let registry = rt.registry.clone();
-    let port = state.current_port();
+    let port = state.configured_port();
+    state.reset_shutdown();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u16, String>>();
 
     let handle = std::thread::spawn(move || {
         let Ok(tokio_rt) = tokio::runtime::Builder::new_multi_thread()
@@ -72,6 +90,7 @@ fn start_http_server(rt: &PluginRuntime) {
             .enable_all()
             .build()
         else {
+            let _ = ready_tx.send(Err("Failed to create Tokio runtime".to_string()));
             log_line("[ERROR] Failed to create Tokio runtime");
             return;
         };
@@ -80,31 +99,60 @@ fn start_http_server(rt: &PluginRuntime) {
             let listener = match tokio::net::TcpListener::bind(addr).await {
                 Ok(l) => l,
                 Err(e) => {
-                    log_line(&format!("[ERROR] Failed to bind {addr}: {e}"));
+                    let msg = format!("Failed to bind {addr}: {e}");
+                    log_line(&format!("[ERROR] {msg}"));
+                    let _ = ready_tx.send(Err(msg));
                     return;
                 }
             };
-            *state.server_running.write().unwrap() = true;
-            log_line(&format!("[INFO] MCP server listening on http://{addr}/mcp"));
+            let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+            state.bound_port.store(actual_port, Ordering::Release);
+            *state.server_running.write().unwrap_or_else(|e| e.into_inner()) = true;
+            let _ = ready_tx.send(Ok(actual_port));
+            log_line(&format!(
+                "[INFO] MCP server listening on http://127.0.0.1:{actual_port}/mcp"
+            ));
             let app = mcp::http::build_router(state.clone(), registry);
             let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
                     let _ = shutdown_rx.await;
                 })
                 .await;
-            *state.server_running.write().unwrap() = false;
+            *state.server_running.write().unwrap_or_else(|e| e.into_inner()) = false;
             log_line("[INFO] MCP server stopped");
         });
+        tokio_rt.shutdown_timeout(Duration::from_secs(1));
     });
 
-    *guard = Some(RunningServer {
-        shutdown_tx: Some(shutdown_tx),
-        thread: Some(handle),
-    });
+    match ready_rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(Ok(_bound_port)) => {
+            *guard = Some(RunningServer {
+                shutdown_tx: Some(shutdown_tx),
+                thread: Some(handle),
+            });
+            true
+        }
+        Ok(Err(_)) => {
+            let _ = handle.join();
+            *rt.state.server_running.write().unwrap_or_else(|e| e.into_inner()) = false;
+            false
+        }
+        Err(_) => {
+            // Still starting up; retain handle so stop_http_server can always tear it down.
+            *guard = Some(RunningServer {
+                shutdown_tx: Some(shutdown_tx),
+                thread: Some(handle),
+            });
+            true
+        }
+    }
 }
 
 fn stop_http_server(rt: &PluginRuntime) {
-    let server = rt.server.lock().unwrap().take();
+    // Signal active SSE streams (/mcp GET, /sse, /ui/events) to close immediately so
+    // axum graceful shutdown does not hang waiting for infinite event streams.
+    rt.state.signal_shutdown();
+    let server = rt.server.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(mut s) = server {
         if let Some(tx) = s.shutdown_tx.take() {
             let _ = tx.send(());
@@ -119,10 +167,23 @@ fn stop_http_server(rt: &PluginRuntime) {
             let _ = done_rx.recv_timeout(Duration::from_secs(3));
         }
     }
-    *rt.state.server_running.write().unwrap() = false;
+    *rt.state.server_running.write().unwrap_or_else(|e| e.into_inner()) = false;
+}
+
+fn teardown_runtime(rt: &PluginRuntime) {
+    stop_http_server(rt);
+    rt.state.lua.shutdown();
+    if let Some(ef) = ce_sdk::get_exported()
+        && let Some(unregister) = ef.unregister_function
+    {
+        for fid in &rt.menu_ids {
+            unsafe { unregister(rt.plugin_id, *fid) };
+        }
+    }
 }
 
 fn copy_to_clipboard_utf16(text: &str) {
+    use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
@@ -144,7 +205,12 @@ fn copy_to_clipboard_utf16(text: &str) {
             if !ptr.is_null() {
                 std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
                 GlobalUnlock(hmem);
-                SetClipboardData(CF_UNICODETEXT, hmem);
+                // Only if SetClipboardData succeeds does Windows take ownership of hmem.
+                if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                    GlobalFree(hmem);
+                }
+            } else {
+                GlobalFree(hmem);
             }
         }
         CloseClipboard();
@@ -171,11 +237,11 @@ fn open_url_in_browser(url: &str) {
 
 unsafe extern "system" fn menu_toggle_server() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if let Some(rt) = RUNTIME.get() {
-            if *rt.state.server_running.read().unwrap() {
-                stop_http_server(rt);
+        if let Some(rt) = current_runtime() {
+            if *rt.state.server_running.read().unwrap_or_else(|e| e.into_inner()) {
+                stop_http_server(&rt);
             } else {
-                start_http_server(rt);
+                start_http_server(&rt);
             }
         }
     }));
@@ -183,30 +249,35 @@ unsafe extern "system" fn menu_toggle_server() {
 
 unsafe extern "system" fn menu_open_dashboard() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if let Some(rt) = RUNTIME.get() {
-            if !*rt.state.server_running.read().unwrap() {
-                start_http_server(rt);
+        if let Some(rt) = current_runtime() {
+            let running = *rt.state.server_running.read().unwrap_or_else(|e| e.into_inner());
+            if running || start_http_server(&rt) {
+                open_url_in_browser(&rt.state.dashboard_url());
             }
-            open_url_in_browser(&rt.state.dashboard_url());
         }
     }));
 }
 
 unsafe extern "system" fn menu_copy_url() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if let Some(rt) = RUNTIME.get() {
+        if let Some(rt) = current_runtime() {
             copy_to_clipboard_utf16(&rt.state.mcp_url());
         }
     }));
 }
 
+/// Cheat Engine SDK v6 plugin version export.
+///
+/// # Safety
+/// `pv` must be null or point to a writable `PluginVersion` struct of at least
+/// `sizeof_plugin_version` bytes supplied by Cheat Engine.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn CEPlugin_GetVersion(
     pv: *mut PluginVersion,
-    _sizeof_plugin_version: c_int,
+    sizeof_plugin_version: c_int,
 ) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        if pv.is_null() {
+        if pv.is_null() || sizeof_plugin_version < size_of::<PluginVersion>() as c_int {
             return 0;
         }
         unsafe {
@@ -221,12 +292,23 @@ pub unsafe extern "system" fn CEPlugin_GetVersion(
     })
 }
 
+/// Cheat Engine SDK v6 plugin initialization export.
+///
+/// # Safety
+/// Must be called on Cheat Engine's main thread with `ef` pointing to a valid
+/// `CeExportedFunctions` structure whose `sizeof_exported_functions` accurately
+/// describes its readable byte length.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn CEPlugin_InitializePlugin(
     ef: *const CeExportedFunctions,
     plugin_id: c_int,
 ) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
+        // Tear down any previous instance cleanly if CE re-initializes without unloading DLL.
+        if let Some(prev) = RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            teardown_runtime(&prev);
+        }
+
         let copied = match unsafe { ce_sdk::copy_exported_functions(ef) } {
             Ok(c) => c,
             Err(e) => {
@@ -272,7 +354,7 @@ pub unsafe extern "system" fn CEPlugin_InitializePlugin(
                 let mut init = PluginType5Init {
                     name: label.as_ptr() as *const c_char,
                     callback_routine: Some(cb),
-                    shortcut: std::ptr::null(),
+                    shortcut: EMPTY_CSTR.as_ptr() as *const c_char,
                 };
                 let fid = unsafe {
                     register(
@@ -289,18 +371,17 @@ pub unsafe extern "system" fn CEPlugin_InitializePlugin(
 
         let state = AppState::new(config, config_path, memory, lua);
         let registry = Arc::new(ToolRegistry::build_milestone1());
-        let _ = RUNTIME.set(PluginRuntime {
+        let rt = Arc::new(PluginRuntime {
             plugin_id,
             menu_ids,
             state,
             registry,
             server: Mutex::new(None),
         });
+        *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt.clone());
 
         if auto_start {
-            if let Some(rt) = RUNTIME.get() {
-                start_http_server(rt);
-            }
+            start_http_server(&rt);
         }
 
         log_line("[INFO] Rust-CheatEngine-MCP initialized");
@@ -312,20 +393,17 @@ pub unsafe extern "system" fn CEPlugin_InitializePlugin(
     })
 }
 
+/// Cheat Engine SDK v6 plugin teardown export.
+///
+/// # Safety
+/// Must be called on Cheat Engine's main thread prior to unloading the plugin DLL.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn CEPlugin_DisablePlugin() -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        if let Some(rt) = RUNTIME.get() {
-            stop_http_server(rt);
-            rt.state.lua.shutdown();
-            if let Some(ef) = ce_sdk::get_exported() {
-                if let Some(unregister) = ef.unregister_function {
-                    for fid in &rt.menu_ids {
-                        unsafe { unregister(rt.plugin_id, *fid) };
-                    }
-                }
-            }
+        if let Some(rt) = RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            teardown_runtime(&rt);
         }
+        ce_sdk::clear_exported();
         log_line("[INFO] Rust-CheatEngine-MCP disabled cleanly");
         1
     }))
@@ -333,4 +411,33 @@ pub unsafe extern "system" fn CEPlugin_DisablePlugin() -> c_int {
         log_line("[PANIC] CEPlugin_DisablePlugin panicked");
         0
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ce_plugin_get_version_validates_size_and_null() {
+        let rc_null = unsafe { CEPlugin_GetVersion(std::ptr::null_mut(), size_of::<PluginVersion>() as c_int) };
+        assert_eq!(rc_null, 0);
+
+        let mut pv = PluginVersion {
+            version: 0,
+            plugin_name: std::ptr::null(),
+        };
+        let rc_small = unsafe { CEPlugin_GetVersion(&mut pv, 4) };
+        assert_eq!(rc_small, 0);
+        assert_eq!(pv.version, 0);
+
+        let rc_ok = unsafe { CEPlugin_GetVersion(&mut pv, size_of::<PluginVersion>() as c_int) };
+        assert_eq!(rc_ok, 1);
+        assert_eq!(pv.version, CESDK_VERSION);
+        assert!(!pv.plugin_name.is_null());
+        let name = unsafe { std::ffi::CStr::from_ptr(pv.plugin_name) }
+            .to_str()
+            .unwrap();
+        assert!(name.contains("XoRLiO"));
+        assert!(name.contains("https://xorlio.net"));
+    }
 }
