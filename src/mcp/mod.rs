@@ -52,7 +52,7 @@ impl ToolRegistry {
     pub fn visible_tools(&self, toolset: &[String]) -> Vec<Value> {
         self.tools
             .iter()
-            .filter(|t| PolicyEngine::group_allowed_by_toolset(t.group, toolset))
+            .filter(|t| PolicyEngine::tool_allowed_by_toolset(t.name, t.group, toolset))
             .map(|t| {
                 json!({
                     "name": t.name,

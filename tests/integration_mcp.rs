@@ -4,7 +4,6 @@ use http_body_util::BodyExt;
 use rust_ce_mcp::ce_sdk::memory_backend::MockMemoryBackend;
 use rust_ce_mcp::config::{Config, Profile};
 use rust_ce_mcp::lua_bridge::MockLuaExecutor;
-use rust_ce_mcp::mcp::ToolRegistry;
 use rust_ce_mcp::mcp::http::build_router;
 use rust_ce_mcp::state::AppState;
 use serde_json::{Value, json};
@@ -27,7 +26,7 @@ fn test_app(profile: Profile, allow_shell: bool) -> (Arc<AppState>, axum::Router
         .join(format!("ce_mcp_int_{}", uuid::Uuid::new_v4()))
         .join("config.json");
     let state = AppState::new(cfg, path, mem, lua);
-    let registry = Arc::new(ToolRegistry::build_milestone1());
+    let registry = Arc::new(rust_ce_mcp::tools::build_all_tools());
     let router = build_router(state.clone(), registry);
     (state, router)
 }
@@ -516,4 +515,110 @@ async fn test_run_command_executes_when_allow_shell_enabled() {
     assert_eq!(inner["success"], true);
     assert_eq!(inner["exit_code"], 0);
     assert!(inner["stdout"].as_str().unwrap().contains("rust_ce_mcp_ok"));
+}
+
+#[tokio::test]
+async fn test_all_17_groups_registered_and_toolset_presets_filter_correctly() {
+    use std::collections::BTreeSet;
+
+    let reg = rust_ce_mcp::tools::build_all_tools();
+    let expected_groups: BTreeSet<&str> = [
+        "core",
+        "memory",
+        "scan",
+        "analysis",
+        "symbols",
+        "structures",
+        "table",
+        "debug",
+        "asm",
+        "exec",
+        "system",
+        "gui",
+        "kernel",
+        "mono",
+        "unreal",
+        "kb",
+        "native_re",
+    ]
+    .into_iter()
+    .collect();
+
+    let mut actual_groups = BTreeSet::new();
+    let mut seen_names = BTreeSet::new();
+    for t in reg.all() {
+        assert!(
+            seen_names.insert(t.name),
+            "Duplicate tool name registered: {}",
+            t.name
+        );
+        actual_groups.insert(t.group);
+    }
+    assert_eq!(actual_groups, expected_groups);
+
+    // Preset checks
+    let all_tools = reg.visible_tools(&["all".into()]);
+    assert_eq!(all_tools.len(), reg.all().len());
+
+    let minimal_tools = reg.visible_tools(&["minimal".into()]);
+    assert!(
+        minimal_tools.len() <= 30,
+        "minimal toolset must stay <= 30 tools, got {}",
+        minimal_tools.len()
+    );
+    assert!(minimal_tools.iter().any(|t| t["name"] == "ping"));
+    assert!(minimal_tools.iter().any(|t| t["name"] == "read_memory"));
+    assert!(minimal_tools.iter().any(|t| t["name"] == "evaluate_lua"));
+
+    let unity_tools = reg.visible_tools(&["unity".into()]);
+    assert!(unity_tools.iter().any(|t| t["name"] == "mono_attach"));
+    assert!(unity_tools.iter().any(|t| t["name"] == "kb_get_summary"));
+    assert!(unity_tools.iter().any(|t| t["name"] == "smart_struct_probe"));
+    assert!(!unity_tools.iter().any(|t| t["name"] == "ue_detect"));
+
+    let unreal_tools = reg.visible_tools(&["unreal".into()]);
+    assert!(unreal_tools.iter().any(|t| t["name"] == "ue_detect"));
+    assert!(unreal_tools.iter().any(|t| t["name"] == "kb_get_summary"));
+    assert!(unreal_tools.iter().any(|t| t["name"] == "smart_struct_probe"));
+    assert!(!unreal_tools.iter().any(|t| t["name"] == "mono_attach"));
+}
+
+#[tokio::test]
+async fn test_web_ui_kb_jobs_and_patches_api_endpoints() {
+    let (state, router) = test_app(Profile::Full, false);
+
+    // Authenticate session cookie via /ui?token=...
+    let req_ui = Request::builder()
+        .method("GET")
+        .uri(format!("/ui?token={}", state.session_token))
+        .header(header::HOST, "127.0.0.1:8765")
+        .body(Body::empty())
+        .unwrap();
+    let resp_ui = router.clone().oneshot(req_ui).await.unwrap();
+    assert_eq!(resp_ui.status(), StatusCode::OK);
+    let cookie = resp_ui
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    for path in ["/ui/api/kb", "/ui/api/jobs", "/ui/api/patches"] {
+        let req = Request::builder()
+            .method("GET")
+            .uri(path)
+            .header(header::HOST, "127.0.0.1:8765")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "GET {path} must return 200 OK");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let val: Value = serde_json::from_slice(&body).expect("valid JSON");
+        assert!(val.is_object(), "GET {path} must return JSON object");
+    }
 }

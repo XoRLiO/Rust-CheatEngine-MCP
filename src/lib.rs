@@ -395,7 +395,7 @@ pub unsafe extern "system" fn CEPlugin_InitializePlugin(
         }
 
         let state = AppState::new(config, config_path, memory, lua);
-        let registry = Arc::new(ToolRegistry::build_milestone1());
+        let registry = Arc::new(tools::build_all_tools());
         let rt = Arc::new(PluginRuntime {
             plugin_id,
             menu_ids,

@@ -48,6 +48,52 @@ impl PolicyEngine {
         Ok(())
     }
 
+    pub fn tool_allowed_by_toolset(tool_name: &str, group: &str, toolset: &[String]) -> bool {
+        if toolset.is_empty() {
+            return true;
+        }
+        for entry in toolset {
+            let e = entry.trim().to_ascii_lowercase();
+            if e == "all" || e == group || e == tool_name {
+                return true;
+            }
+            if e == "minimal" {
+                if matches!(
+                    tool_name,
+                    "ping"
+                        | "bridge_status"
+                        | "policy_info"
+                        | "get_process_list"
+                        | "get_process_info"
+                        | "open_process"
+                        | "enum_modules"
+                        | "enum_memory_regions"
+                        | "batch_commands"
+                        | "read_memory"
+                        | "write_memory"
+                        | "read_typed"
+                        | "write_typed"
+                        | "read_string"
+                        | "write_string"
+                        | "read_struct"
+                        | "list_patches"
+                        | "undo_patch"
+                        | "aob_scan"
+                        | "aob_scan_module"
+                        | "disassemble"
+                        | "auto_assemble"
+                        | "auto_assemble_check"
+                        | "evaluate_lua"
+                ) {
+                    return true;
+                }
+            } else if Self::group_allowed_by_toolset(group, std::slice::from_ref(entry)) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn group_allowed_by_toolset(group: &str, toolset: &[String]) -> bool {
         if toolset.is_empty() {
             return true;

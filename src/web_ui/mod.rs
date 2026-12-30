@@ -4,7 +4,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -26,6 +26,11 @@ struct UiQuery {
 struct KbQuery {
     game_id: Option<String>,
     format: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IdActionBody {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -247,6 +252,17 @@ async fn ui_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
     }
     let cfg = state.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let active_port = state.active_port();
+    let (_, jobs_count) = state.jobs.list_jobs(0, 1);
+    let (_, patches_count) = state.journal.list_patches(0, 1);
+    let kb_game_id = state.kb.active_game_id(state.memory.as_ref());
+    let ue_initialized = state
+        .ue_context
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    let mono_attached = state
+        .mono_attached
+        .load(std::sync::atomic::Ordering::Acquire);
     Json(json!({
         "running": *state.server_running.read().unwrap_or_else(|e| e.into_inner()),
         "port": active_port,
@@ -254,6 +270,11 @@ async fn ui_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
         "sse_url": format!("http://127.0.0.1:{active_port}/sse"),
         "attached_pid": state.memory.attached_pid(),
         "is_64bit": state.memory.is_64bit(),
+        "mono_attached": mono_attached,
+        "ue_initialized": ue_initialized,
+        "jobs_count": jobs_count,
+        "patches_count": patches_count,
+        "kb_game_id": kb_game_id,
         "version": env!("CARGO_PKG_VERSION"),
         "author": "XoRLiO",
         "website": "https://xorlio.net",
@@ -408,6 +429,60 @@ async fn ui_kb_post(
     (StatusCode::BAD_REQUEST, "Provide 'note' or 'data'").into_response()
 }
 
+async fn ui_jobs_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_host_and_origin(&headers) || !has_valid_session_cookie(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let (jobs, total) = state.jobs.list_jobs(0, 100);
+    Json(json!({ "total": total, "jobs": jobs })).into_response()
+}
+
+async fn ui_jobs_cancel(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<IdActionBody>,
+) -> Response {
+    if !check_state_changing_headers(&headers) || !has_valid_session_cookie(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    match state.jobs.cancel_job(&body.id) {
+        Ok(job) => Json(json!({ "success": true, "job": job })).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(e.to_json_value())).into_response(),
+    }
+}
+
+async fn ui_patches_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_host_and_origin(&headers) || !has_valid_session_cookie(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    let (patches, total) = state.journal.list_patches(0, 200);
+    Json(json!({ "total": total, "patches": patches })).into_response()
+}
+
+async fn ui_patches_undo(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<IdActionBody>,
+) -> Response {
+    if !check_state_changing_headers(&headers) || !has_valid_session_cookie(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    match state.journal.undo_patch(&body.id, state.memory.as_ref()) {
+        Ok(patch) => Json(json!({ "success": true, "patch": patch })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(e.to_json_value())).into_response(),
+    }
+}
+
+async fn ui_patches_drop(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !check_state_changing_headers(&headers) || !has_valid_session_cookie(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    match state.journal.drop_patches() {
+        Ok(dropped) => Json(json!({ "success": true, "dropped": dropped })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(e.to_json_value())).into_response(),
+    }
+}
+
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/ui", get(ui_index))
@@ -416,6 +491,11 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/ui/api/config", get(ui_get_config).post(ui_update_config))
         .route("/ui/api/logs", get(ui_logs))
         .route("/ui/api/kb", get(ui_kb_get).post(ui_kb_post))
+        .route("/ui/api/jobs", get(ui_jobs_get))
+        .route("/ui/api/jobs/cancel", post(ui_jobs_cancel))
+        .route("/ui/api/patches", get(ui_patches_get))
+        .route("/ui/api/patches/undo", post(ui_patches_undo))
+        .route("/ui/api/patches/drop", post(ui_patches_drop))
         .route("/ui/events", get(ui_events))
 }
 

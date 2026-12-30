@@ -1033,6 +1033,35 @@
         width: 100%;
       }
     }
+
+    /* Band 5: Jobs / Patch Undo / Game KB */
+    .ws-pane { display: none; padding: 20px; }
+    .ws-pane.active { display: block; }
+    .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .data-table th, .data-table td {
+      text-align: left; padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    .data-table th { color: var(--text-muted); font-weight: 500; }
+    .kb-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .kb-box {
+      background: var(--bg-deep); border: 1px solid var(--border);
+      border-radius: var(--r-control); padding: 14px;
+      display: flex; flex-direction: column; gap: 10px; min-height: 220px;
+    }
+    .kb-list { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto; }
+    .kb-item {
+      padding: 8px 10px; background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--r-tag); font-size: 12px;
+    }
+    .kb-form { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+    .text-input {
+      height: 32px; padding: 0 10px; background: var(--bg-deep);
+      border: 1px solid var(--border); border-radius: var(--r-control);
+      color: var(--text-primary); font-size: 12px;
+    }
+    @media (max-width: 960px) { .kb-grid { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -1263,6 +1292,85 @@
           <button type="button" class="icon-btn" title="Close details" onclick="closeInspector()">
             <i data-lucide="x"></i>
           </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 5: Async Jobs, Patch Undo & Game Knowledge Base -->
+    <section class="panel" data-reveal>
+      <div class="panel-head">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <span class="panel-title">Operations &amp; Knowledge Base</span>
+          <div class="segmented" role="tablist" aria-label="Workspace panels">
+            <button type="button" class="seg-btn active" onclick="selectWsTab('kb', this)">Game KB</button>
+            <button type="button" class="seg-btn" onclick="selectWsTab('patches', this)">Patch Undo (<span id="patchBadge">0</span>)</button>
+            <button type="button" class="seg-btn" onclick="selectWsTab('jobs', this)">Async Jobs (<span id="jobBadge">0</span>)</button>
+          </div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="refreshWorkspaceData()">
+          <i data-lucide="refresh-cw"></i>
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      <!-- Game KB Pane -->
+      <div class="ws-pane active" id="pane-kb">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span class="field-label">Active Game:</span>
+            <select id="selKbGame" class="select-control" style="width:220px;height:32px" onchange="loadKb(this.value)"></select>
+          </div>
+          <button type="button" class="btn btn-sm" onclick="exportKbMarkdown()">
+            <i data-lucide="file-text"></i>
+            <span>Copy Markdown</span>
+          </button>
+        </div>
+        <div class="kb-grid">
+          <div class="kb-box">
+            <div class="stat-label">Structs (<span id="kbStructsCount">0</span>)</div>
+            <div class="kb-list" id="kbStructsList"></div>
+          </div>
+          <div class="kb-box">
+            <div class="stat-label">Symbols &amp; AOBs (<span id="kbSymbolsCount">0</span>)</div>
+            <div class="kb-list" id="kbSymbolsList"></div>
+          </div>
+          <div class="kb-box">
+            <div class="stat-label">Notes (<span id="kbNotesCount">0</span>)</div>
+            <div class="kb-list" id="kbNotesList"></div>
+          </div>
+        </div>
+        <div class="kb-form">
+          <input id="kbNoteTitle" class="text-input" placeholder="Note title" style="width:200px">
+          <input id="kbNoteBody" class="text-input" placeholder="RE observation, formula, or offset note..." style="flex:1;min-width:220px">
+          <button type="button" class="btn btn-sm btn-primary" onclick="saveKbNote()">Save note</button>
+        </div>
+      </div>
+
+      <!-- Patch Undo Pane -->
+      <div class="ws-pane" id="pane-patches">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+          <span class="stat-meta">Every memory write is logged for instant 1-click rollback</span>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="dropAllPatches()">Clear journal</button>
+        </div>
+        <div style="overflow-x:auto">
+          <table class="data-table">
+            <thead>
+              <tr><th>ID</th><th>PID</th><th>Address</th><th>Original &rarr; New</th><th>Note</th><th>Status</th><th>Action</th></tr>
+            </thead>
+            <tbody id="patchesBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Async Jobs Pane -->
+      <div class="ws-pane" id="pane-jobs">
+        <div style="overflow-x:auto">
+          <table class="data-table">
+            <thead>
+              <tr><th>Job ID</th><th>Kind</th><th>PID</th><th>Status</th><th>Progress</th><th>Items</th><th>Action</th></tr>
+            </thead>
+            <tbody id="jobsBody"></tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -1724,10 +1832,159 @@
         try {
           const d = JSON.parse(m.data);
           if (d.type === 'tool_call') appendLog(d, true);
-          else if (d.type === 'config_updated') loadStatus(true);
+          else if (d.type === 'config_updated' || d.type === 'pid_changed') {
+            loadStatus(true);
+            refreshWorkspaceData();
+          }
         } catch {}
       };
-      setInterval(() => loadStatus(false), 3000);
+      await refreshWorkspaceData();
+      setInterval(() => { loadStatus(false); refreshWorkspaceData(); }, 4000);
+    }
+
+    function selectWsTab(name, btn) {
+      btn.parentElement.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('.ws-pane').forEach(p => p.classList.remove('active'));
+      const pane = document.getElementById('pane-' + name);
+      if (pane) pane.classList.add('active');
+      refreshWorkspaceData();
+    }
+
+    async function refreshWorkspaceData() {
+      await Promise.all([loadJobs(), loadPatches(), loadKb(document.getElementById('selKbGame')?.value || '')]);
+    }
+
+    async function loadJobs() {
+      try {
+        const r = await fetch('/ui/api/jobs');
+        if (!r.ok) return;
+        const data = await r.json();
+        const jobs = data.jobs || [];
+        document.getElementById('jobBadge').textContent = String(jobs.length);
+        const body = document.getElementById('jobsBody');
+        if (!jobs.length) {
+          body.innerHTML = '<tr><td colspan="7" style="color:var(--text-muted)">No async jobs recorded</td></tr>';
+          return;
+        }
+        body.innerHTML = jobs.map(j => `<tr>
+          <td class="mono">${esc(j.id)}</td>
+          <td>${esc(j.kind)}</td>
+          <td class="mono">${j.pid ?? '—'}</td>
+          <td><span class="keycap">${esc(j.status)}</span></td>
+          <td class="mono">${Math.round((j.progress || 0) * 100)}%</td>
+          <td class="mono">${j.total_items || 0}</td>
+          <td>${j.status === 'running' ? `<button class="btn btn-sm" onclick="cancelJob('${esc(j.id)}')">Cancel</button>` : '—'}</td>
+        </tr>`).join('');
+      } catch {}
+    }
+
+    async function cancelJob(id) {
+      const r = await fetch('/ui/api/jobs/cancel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id })
+      });
+      showToast(r.ok ? 'Job cancelled' : 'Cancel failed', !r.ok);
+      loadJobs();
+    }
+
+    async function loadPatches() {
+      try {
+        const r = await fetch('/ui/api/patches');
+        if (!r.ok) return;
+        const data = await r.json();
+        const patches = data.patches || [];
+        document.getElementById('patchBadge').textContent = String(patches.filter(p => !p.undone).length);
+        const body = document.getElementById('patchesBody');
+        if (!patches.length) {
+          body.innerHTML = '<tr><td colspan="7" style="color:var(--text-muted)">No patches recorded yet</td></tr>';
+          return;
+        }
+        body.innerHTML = patches.map(p => `<tr>
+          <td class="mono">${esc(p.id)}</td>
+          <td class="mono">${p.pid}</td>
+          <td class="mono">${esc(p.address_hex)}</td>
+          <td class="mono">${esc(p.original_hex)} &rarr; ${esc(p.new_hex)}</td>
+          <td>${esc(p.note || '—')}</td>
+          <td><span class="keycap">${p.undone ? 'undone' : 'active'}</span></td>
+          <td>${p.undone ? '—' : `<button class="btn btn-sm" onclick="undoPatch('${esc(p.id)}')">Undo</button>`}</td>
+        </tr>`).join('');
+      } catch {}
+    }
+
+    async function undoPatch(id) {
+      const r = await fetch('/ui/api/patches/undo', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id })
+      });
+      showToast(r.ok ? 'Patch reverted' : 'Undo failed', !r.ok);
+      loadPatches();
+    }
+
+    async function dropAllPatches() {
+      const r = await fetch('/ui/api/patches/drop', { method: 'POST' });
+      showToast(r.ok ? 'Patch journal cleared' : 'Clear failed', !r.ok);
+      loadPatches();
+    }
+
+    async function loadKb(gameId) {
+      try {
+        const q = gameId ? ('?game_id=' + encodeURIComponent(gameId)) : '';
+        const r = await fetch('/ui/api/kb' + q);
+        if (!r.ok) return;
+        const data = await r.json();
+        const active = data.active_game_id || 'default_game';
+        const games = Array.from(new Set([active, ...(data.games || [])]));
+        const sel = document.getElementById('selKbGame');
+        if (sel) {
+          sel.innerHTML = games.map(g => `<option value="${esc(g)}"${g === active ? ' selected' : ''}>${esc(g)}</option>`).join('');
+        }
+        const kb = data.kb || { structs: {}, symbols: {}, notes: [] };
+        const structs = Object.values(kb.structs || {});
+        const symbols = Object.values(kb.symbols || {});
+        const notes = kb.notes || [];
+        document.getElementById('kbStructsCount').textContent = String(structs.length);
+        document.getElementById('kbSymbolsCount').textContent = String(symbols.length);
+        document.getElementById('kbNotesCount').textContent = String(notes.length);
+
+        document.getElementById('kbStructsList').innerHTML = structs.length
+          ? structs.map(s => `<div class="kb-item"><div class="mono" style="color:var(--text-primary)">${esc(s.name)}</div><div class="stat-meta">${(s.fields || []).length} field(s)${s.description ? ' — ' + esc(s.description) : ''}</div></div>`).join('')
+          : '<div class="stat-meta">No structs saved</div>';
+
+        document.getElementById('kbSymbolsList').innerHTML = symbols.length
+          ? symbols.map(s => `<div class="kb-item"><div class="mono" style="color:var(--text-primary)">${esc(s.name)}</div><div class="stat-meta mono">${esc(s.aob || (s.rva != null ? 'RVA 0x' + Number(s.rva).toString(16).toUpperCase() : '—'))}</div></div>`).join('')
+          : '<div class="stat-meta">No symbols saved</div>';
+
+        document.getElementById('kbNotesList').innerHTML = notes.length
+          ? notes.map(n => `<div class="kb-item"><div style="color:var(--text-primary);font-weight:500">${esc(n.title)}</div><div class="stat-meta" style="white-space:normal">${esc(n.body)}</div></div>`).join('')
+          : '<div class="stat-meta">No notes saved</div>';
+      } catch {}
+    }
+
+    async function saveKbNote() {
+      const title = document.getElementById('kbNoteTitle').value.trim();
+      const body = document.getElementById('kbNoteBody').value.trim();
+      const game_id = document.getElementById('selKbGame').value;
+      if (!title || !body) { showToast('Enter note title and body', true); return; }
+      const r = await fetch('/ui/api/kb', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ game_id, note: { id: '', title, body, tags: [], updated_ms: 0 } })
+      });
+      if (r.ok) {
+        document.getElementById('kbNoteTitle').value = '';
+        document.getElementById('kbNoteBody').value = '';
+        showToast('KB note saved');
+        loadKb(game_id);
+      } else {
+        showToast('Failed to save note', true);
+      }
+    }
+
+    async function exportKbMarkdown() {
+      const game_id = document.getElementById('selKbGame').value;
+      const r = await fetch('/ui/api/kb?format=markdown&game_id=' + encodeURIComponent(game_id));
+      if (!r.ok) { showToast('Export failed', true); return; }
+      const data = await r.json();
+      await copyWithIcon(data.markdown || '', 'KB Markdown copied', null);
     }
 
     window.addEventListener('DOMContentLoaded', init);
