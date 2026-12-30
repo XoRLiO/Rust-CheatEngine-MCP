@@ -810,21 +810,25 @@
     .log-header, .log-row {
       display: grid;
       grid-template-columns:
-        var(--col-status, 74px)
-        var(--col-tool, 176px)
-        var(--col-latency, 76px)
-        minmax(140px, 1fr)
-        var(--col-time, 78px);
-      gap: 12px;
+        var(--col-status, 92px)
+        var(--col-tool, 196px)
+        var(--col-latency, 88px)
+        minmax(180px, 1fr)
+        var(--col-time, 108px);
+      gap: 0;
       align-items: center;
-      padding: 0 20px;
+      padding: 0;
     }
 
     .log-header {
-      height: 36px;
-      background: var(--bg-card);
-      border-bottom: 1px solid var(--border);
-      font-size: 12px;
+      height: 34px;
+      padding-right: 9px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0.005) 100%), var(--bg-card);
+      border-bottom: 1px solid var(--border-strong);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
       color: var(--text-muted);
       user-select: none;
     }
@@ -835,21 +839,28 @@
       align-items: center;
       height: 100%;
       min-width: 0;
-      padding-right: 6px;
+      padding: 0 12px;
       white-space: nowrap;
       overflow: visible;
     }
 
+    .log-hcell:first-child {
+      padding-left: 18px;
+    }
+
+    .log-hcell:last-child {
+      padding-right: 18px;
+    }
+
     .log-hcell.right {
       justify-content: flex-end;
-      padding-right: 0;
     }
 
     .col-resizer {
       position: absolute;
-      top: 6px;
-      bottom: 6px;
-      right: -8px;
+      top: 0;
+      bottom: 0;
+      right: -5px;
       width: 10px;
       cursor: col-resize;
       z-index: 4;
@@ -860,22 +871,23 @@
 
     .col-resizer.left-edge {
       right: auto;
-      left: -8px;
+      left: -5px;
     }
 
     .col-resizer::after {
       content: "";
-      width: 2px;
-      height: 100%;
+      width: 1px;
+      height: 14px;
       border-radius: 999px;
-      background: rgba(237, 237, 237, 0.12);
-      transition: background-color 140ms var(--ease), width 140ms var(--ease);
+      background: rgba(237, 237, 237, 0.14);
+      transition: background-color 140ms var(--ease), height 140ms var(--ease), width 140ms var(--ease);
     }
 
     .col-resizer:hover::after,
     .col-resizer.dragging::after {
       background: #38bdf8;
       width: 2px;
+      height: 22px;
     }
 
     body.resizing-cols,
@@ -889,45 +901,104 @@
     }
 
     .log-scroll {
-      height: 340px;
-      overflow-y: auto;
+      height: 316px;
+      overflow-y: scroll;
+      scrollbar-gutter: stable;
     }
 
     .log-row {
-      height: 36px;
-      border-bottom: 1px solid rgba(237, 237, 237, 0.05);
+      height: 38px;
+      border-bottom: 1px solid rgba(237, 237, 237, 0.045);
       font-size: 12px;
       cursor: pointer;
-      transition: background-color 120ms var(--ease);
+      transition: background-color 120ms var(--ease), box-shadow 120ms var(--ease);
+    }
+
+    .log-row:nth-child(even) {
+      background: rgba(255, 255, 255, 0.012);
     }
 
     .log-row:hover {
-      background: rgba(237, 237, 237, 0.03);
+      background: rgba(237, 237, 237, 0.04);
     }
 
     .log-row.selected {
-      background: var(--bg-raised);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      background: rgba(56, 189, 248, 0.09);
+      box-shadow: inset 2px 0 0 #38bdf8, inset 0 1px 0 rgba(56, 189, 248, 0.14);
+    }
+
+    .log-row.selected.is-err {
+      background: rgba(229, 72, 77, 0.10);
+      box-shadow: inset 2px 0 0 var(--negative), inset 0 1px 0 rgba(229, 72, 77, 0.18);
     }
 
     .log-row:last-child {
       border-bottom: none;
     }
 
+    .log-cell {
+      min-width: 0;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      height: 100%;
+    }
+
+    .log-cell:first-child {
+      padding-left: 18px;
+    }
+
+    .log-cell:last-child {
+      padding-right: 18px;
+    }
+
+    .log-cell.right {
+      justify-content: flex-end;
+    }
+
+    .log-cell.col-detail {
+      border-left: 1px solid rgba(237, 237, 237, 0.04);
+      border-right: 1px solid rgba(237, 237, 237, 0.04);
+    }
+
     .status-cell {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 999px;
       font-family: var(--font-mono);
-      font-size: 12px;
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
     }
 
-    .status-cell.ok { color: var(--positive); }
-    .status-cell.err { color: var(--negative); }
+    .status-cell .dot {
+      width: 6px;
+      height: 6px;
+    }
+
+    .status-cell.ok {
+      color: var(--positive);
+      background: rgba(76, 195, 138, 0.10);
+      border: 1px solid rgba(76, 195, 138, 0.24);
+    }
+
+    .status-cell.err {
+      color: #f87171;
+      background: rgba(229, 72, 77, 0.12);
+      border: 1px solid rgba(229, 72, 77, 0.30);
+    }
 
     .log-tool {
+      display: block;
+      width: 100%;
       font-family: var(--font-mono);
-      color: var(--text-primary);
+      font-weight: 500;
+      color: #f3f3f5;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -937,23 +1008,34 @@
       font-family: var(--font-mono);
       color: var(--text-secondary);
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
 
+    .log-ms.warn { color: var(--caution); }
+    .log-ms.slow { color: #f87171; }
+
     .log-detail {
-      color: var(--text-muted);
+      display: block;
+      width: 100%;
+      min-width: 0;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
     .log-detail.has-err {
-      color: var(--negative);
+      color: #f87171;
     }
 
     .log-time {
       font-family: var(--font-mono);
+      font-size: 11.5px;
       color: var(--text-muted);
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
 
     .log-empty {
@@ -1274,8 +1356,8 @@
         border-bottom: none;
       }
       .log-header, .log-row {
-        grid-template-columns: 64px minmax(0, 1fr) 72px;
-        padding: 0 14px;
+        grid-template-columns: 88px minmax(0, 1fr) 76px;
+        padding: 0;
       }
       .col-detail, .col-time {
         display: none;
@@ -1505,6 +1587,10 @@
           <div class="inspector-head">
             <div class="inspector-meta" id="inspectorMeta"></div>
             <div class="inspector-actions">
+              <button type="button" class="mini-chip-btn active" id="btnFollowLatest" title="Automatically select and inspect each new incoming request" onclick="toggleFollowLatest()">
+                <span class="dot online" id="followDot" style="width:6px;height:6px"></span>
+                <span>Follow latest</span>
+              </button>
               <button type="button" class="btn btn-sm" id="btnCopyLogJson" onclick="copySelectedLogJson(this)">
                 <i data-lucide="copy"></i>
                 <span>Copy JSON</span>
@@ -1733,6 +1819,7 @@
     let logFilter = 'all';
     let connectTab = 'claude';
     let selectedIdx = -1;
+    let followLatest = true;
     let formDirty = false;
     let formInitialized = false;
     let toastTimer = null;
@@ -2069,6 +2156,9 @@
         if (logItems.length > MAX_LOG_ITEMS) logItems.length = MAX_LOG_ITEMS;
         renderChart(false);
         renderLogs(null);
+        if (followLatest && logItems.length > 0) {
+          openInspectorFor(logItems[0]._id, false);
+        }
         if (added === 0) {
           showToast(`All ${data.total_found || list.length} saved logs for ${targetLabel} already loaded`);
         } else {
@@ -2150,6 +2240,9 @@
       if (logItems.length > MAX_LOG_ITEMS) logItems.length = MAX_LOG_ITEMS;
       renderChart(animateNew);
       renderLogs(animateNew ? item._id : null);
+      if (followLatest) {
+        openInspectorFor(item._id, true);
+      }
       return true;
     }
 
@@ -2181,6 +2274,9 @@
         if (added > 0) {
           renderChart(animateLatest && added === 1);
           renderLogs(animateLatest && added === 1 ? lastId : null);
+          if (followLatest && logItems.length > 0) {
+            openInspectorFor(logItems[0]._id, animateLatest);
+          }
         }
       } catch {}
     }
@@ -2405,9 +2501,10 @@
       copyWithIcon(inspectorRaw[which] || '', which === 'args' ? 'Arguments copied' : 'Result copied', btn);
     }
 
-    const DEFAULT_LOG_COLS = { status: 74, tool: 176, latency: 76, time: 78 };
-    const LOG_COLS_MIN = { status: 56, tool: 96, latency: 56, time: 62 };
-    const LOG_COLS_MAX = { status: 180, tool: 520, latency: 180, time: 180 };
+    const DEFAULT_LOG_COLS = { status: 96, tool: 204, latency: 92, time: 112 };
+    const LOG_COLS_MIN = { status: 84, tool: 110, latency: 68, time: 88 };
+    const LOG_COLS_MAX = { status: 180, tool: 520, latency: 180, time: 200 };
+    const LOG_COLS_STORAGE_KEY = 'ce_mcp_log_cols_v2';
     let logCols = { ...DEFAULT_LOG_COLS };
 
     function applyLogCols(cols) {
@@ -2421,7 +2518,7 @@
 
     function initResizableLogColumns() {
       try {
-        const saved = JSON.parse(localStorage.getItem('ce_mcp_log_cols') || 'null');
+        const saved = JSON.parse(localStorage.getItem(LOG_COLS_STORAGE_KEY) || 'null');
         if (saved && typeof saved === 'object') {
           for (const k of Object.keys(DEFAULT_LOG_COLS)) {
             if (typeof saved[k] === 'number' && Number.isFinite(saved[k])) {
@@ -2439,7 +2536,7 @@
           e.stopPropagation();
           logCols = { ...DEFAULT_LOG_COLS };
           applyLogCols(logCols);
-          try { localStorage.removeItem('ce_mcp_log_cols'); } catch {}
+          try { localStorage.removeItem(LOG_COLS_STORAGE_KEY); } catch {}
           showToast('Column widths reset');
         });
         handle.addEventListener('mousedown', (e) => {
@@ -2461,7 +2558,7 @@
             document.body.classList.remove('resizing-cols');
             window.removeEventListener('mousemove', onMove);
             window.removeEventListener('mouseup', onUp);
-            try { localStorage.setItem('ce_mcp_log_cols', JSON.stringify(logCols)); } catch {}
+            try { localStorage.setItem(LOG_COLS_STORAGE_KEY, JSON.stringify(logCols)); } catch {}
           };
           window.addEventListener('mousemove', onMove);
           window.addEventListener('mouseup', onUp);
@@ -2496,37 +2593,79 @@
       selectWsTab(name, btn);
     }
 
-    function selectLogRow(id) {
+    function updateFollowBadge() {
+      const btn = document.getElementById('btnFollowLatest');
+      const dot = document.getElementById('followDot');
+      if (btn) btn.classList.toggle('active', followLatest);
+      if (dot) dot.className = 'dot ' + (followLatest ? 'online' : 'pending');
+    }
+
+    function toggleFollowLatest() {
+      followLatest = !followLatest;
+      updateFollowBadge();
+      if (followLatest && logItems.length > 0) {
+        openInspectorFor(logItems[0]._id, true);
+      }
+      showToast(followLatest ? 'Auto-following latest request' : 'Auto-follow paused');
+    }
+
+    function buildDisplayDetail(ev) {
+      if (!ev.ok) {
+        return ev.error_code
+          ? `${ev.error_code}${ev.message ? ': ' + ev.message : ''}`
+          : (ev.message || 'Error');
+      }
+      const args = ev.arguments && typeof ev.arguments === 'object' ? ev.arguments : null;
+      if (args) {
+        const longText = args.code || args.command || args.script;
+        if (typeof longText === 'string' && longText.trim().length > 0) {
+          const singleLine = longText.replace(/\s+/g, ' ').trim();
+          if (!ev.summary || ev.summary.endsWith('…') || singleLine.length > ev.summary.length) {
+            return singleLine;
+          }
+        }
+      }
+      return ev.summary || ev.message || 'OK';
+    }
+
+    function openInspectorFor(id, scrollTop = false) {
       const item = logItems.find(x => x._id === id);
       if (!item) return;
-      if (selectedIdx === id) {
-        closeInspector();
-        return;
-      }
       selectedIdx = id;
       document.querySelectorAll('.log-row').forEach(r => {
         r.classList.toggle('selected', Number(r.dataset.id) === id);
       });
+      if (scrollTop) {
+        const scroller = document.getElementById('logs');
+        if (scroller) scroller.scrollTop = 0;
+      }
       const procTag = item.process_name
         ? `${item.process_name}${item.pid ? ' (' + item.pid + ')' : ''}`
         : (item.pid ? 'PID ' + item.pid : '');
       document.getElementById('inspectorMeta').innerHTML = `
-        <span class="status-cell ${item.ok ? 'ok' : 'err'}"><span class="dot ${item.ok ? 'online' : 'offline'}"></span>${item.ok ? 'OK' : 'ERR'}</span>
+        <span class="status-cell ${item.ok ? 'ok' : 'err'}"><span class="dot ${item.ok ? 'online' : 'offline'}"></span>${item.ok ? 'OK' : 'Error'}</span>
         <span style="color:var(--text-primary);font-weight:500">${esc(item.tool)}</span>
         <span class="keycap">${item.duration_ms} ms</span>
         <span style="color:var(--text-muted)">${esc(item.time)}</span>
         ${procTag ? `<span class="keycap">${esc(procTag)}</span>` : ''}
       `;
       const sumEl = document.getElementById('inspectorSummary');
-      const detail = item.error_code
-        ? `${item.error_code}${item.message ? ': ' + item.message : ''}`
-        : (item.summary || item.message || 'Completed with no error');
+      const detail = buildDisplayDetail(item);
       sumEl.textContent = detail;
       sumEl.className = 'inspector-summary' + (item.ok ? '' : ' err');
       updateInspectorPane('args', item.arguments, '{}');
       document.getElementById('inspectorResLabel').textContent = item.ok ? 'Result (Output)' : 'Error (Output)';
       updateInspectorPane('res', item.result, detail);
+      updateFollowBadge();
       document.getElementById('logInspector').classList.add('open');
+    }
+
+    function selectLogRow(id) {
+      if (selectedIdx === id) {
+        closeInspector();
+        return;
+      }
+      openInspectorFor(id, false);
     }
 
     function renderChart(animateLatest = false) {
@@ -2631,7 +2770,7 @@
         if (logFilter === 'ok' && !ev.ok) return false;
         if (logFilter === 'err' && ev.ok) return false;
         if (query) {
-          const hay = `${ev.tool} ${ev.summary} ${ev.message} ${ev.error_code}`.toLowerCase();
+          const hay = `${ev.tool} ${buildDisplayDetail(ev)} ${ev.message} ${ev.error_code}`.toLowerCase();
           if (!hay.includes(query)) return false;
         }
         return true;
@@ -2651,16 +2790,16 @@
       el.innerHTML = filtered.map(ev => {
         const cls = ev.ok ? 'ok' : 'err';
         const dotCls = ev.ok ? 'online' : 'offline';
-        const detailText = ev.error_code
-          ? `${ev.error_code}${ev.message ? ': ' + ev.message : ''}`
-          : (ev.summary || ev.message || 'OK');
+        const detailText = buildDisplayDetail(ev);
         const sel = ev._id === selectedIdx ? ' selected' : '';
-        return `<div class="log-row${sel}" data-id="${ev._id}" tabindex="0" onclick="selectLogRow(${ev._id})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectLogRow(${ev._id})}">
-          <span class="status-cell ${cls}"><span class="dot ${dotCls}"></span>${ev.ok ? 'OK' : 'ERR'}</span>
-          <span class="log-tool" title="${esc(ev.tool)}">${esc(ev.tool)}</span>
-          <span class="log-ms right">${ev.duration_ms}ms</span>
-          <span class="log-detail col-detail ${ev.ok ? '' : 'has-err'}" title="${esc(detailText)}">${esc(detailText)}</span>
-          <span class="log-time col-time right">${esc(ev.time)}</span>
+        const errRowCls = ev.ok ? '' : ' is-err';
+        const msCls = ev.duration_ms >= 500 ? ' slow' : (ev.duration_ms >= 50 ? ' warn' : '');
+        return `<div class="log-row${sel}${errRowCls}" data-id="${ev._id}" tabindex="0" onclick="selectLogRow(${ev._id})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectLogRow(${ev._id})}">
+          <span class="log-cell"><span class="status-cell ${cls}"><span class="dot ${dotCls}"></span>${ev.ok ? 'OK' : 'Error'}</span></span>
+          <span class="log-cell"><span class="log-tool" title="${esc(ev.tool)}">${esc(ev.tool)}</span></span>
+          <span class="log-cell right"><span class="log-ms${msCls}">${ev.duration_ms} ms</span></span>
+          <span class="log-cell col-detail"><span class="log-detail ${ev.ok ? '' : 'has-err'}" title="${esc(detailText)}">${esc(detailText)}</span></span>
+          <span class="log-cell col-time right"><span class="log-time">${esc(ev.time)}</span></span>
         </div>`;
       }).join('');
 

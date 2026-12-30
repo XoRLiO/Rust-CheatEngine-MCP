@@ -547,14 +547,12 @@ pub fn classify_engine_from_modules(modules: &[String]) -> (&'static str, &'stat
 fn truncate_inline(s: &str, max_chars: usize) -> String {
     let clean = s.replace(['\r', '\n'], " ");
     let mut out = String::new();
-    let mut count = 0usize;
-    for ch in clean.chars() {
+    for (count, ch) in clean.chars().enumerate() {
         if count >= max_chars {
             out.push('…');
             return out;
         }
         out.push(ch);
-        count += 1;
     }
     out
 }
@@ -583,7 +581,7 @@ fn summarize_tool_call(_tool: &str, args: &Value, res: &Value) -> String {
         ] {
             if let Some(v) = obj.get(key) {
                 let txt = match v {
-                    Value::String(s) if !s.trim().is_empty() => truncate_inline(s.trim(), 120),
+                    Value::String(s) if !s.trim().is_empty() => truncate_inline(s.trim(), 320),
                     Value::Number(n) => n.to_string(),
                     _ => continue,
                 };
@@ -673,7 +671,7 @@ fn summarize_tool_call(_tool: &str, args: &Value, res: &Value) -> String {
         (true, false) => right,
         (true, true) => "OK".to_string(),
     };
-    truncate_inline(&combined, 280)
+    truncate_inline(&combined, 420)
 }
 
 async fn execute_single_tool(
