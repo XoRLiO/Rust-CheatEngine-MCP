@@ -2145,6 +2145,13 @@ local function position_status_dot()
                 text_w = pl.Canvas.getTextWidth(caption)
             end
         end)
+        pcall(function()
+            if caption ~= "" and mf.Canvas and mf.Canvas.getTextWidth and pl.Font then
+                mf.Canvas.Font.assign(pl.Font)
+                local w2 = mf.Canvas.getTextWidth(caption)
+                if w2 and w2 > text_w then text_w = w2 end
+            end
+        end)
         local pl_left = pl.Left or 0
         local pl_width = pl.Width or 0
         local text_left = pl_left
@@ -2160,10 +2167,10 @@ local function position_status_dot()
             end
         end
         local pl_h = pl.Height or 22
-        local sz = math.max(16, math.min(22, pl_h - 3))
+        local sz = math.max(16, math.min(20, pl_h - 5))
         if dot.Width ~= sz then dot.Width = sz end
         if dot.Height ~= sz then dot.Height = sz end
-        local desired_left = text_left - sz - 8
+        local desired_left = text_left - sz - 12
         if desired_left < 2 then desired_left = 2 end
         local desired_top = (pl.Top or 0) + math.floor((pl_h - sz) / 2)
         if dot.Left ~= desired_left then dot.Left = desired_left end
@@ -2255,6 +2262,10 @@ local function apply_ui_status(status)
         dot_key = "dot_red"
         fallback_bgr = 0x4444EF
         state_headline = "ERROR"
+    elseif not attached_pid or attached_pid == 0 then
+        dot_key = "dot_red"
+        fallback_bgr = 0x4444EF
+        state_headline = "STANDBY (NO PROCESS)"
     end
 
     -- Build rich multi-line tooltip for the status dot
@@ -2280,6 +2291,9 @@ local function apply_ui_status(status)
         if last_error and last_error ~= "" then
             lines[#lines + 1] = "Error: " .. last_error
             lines[#lines + 1] = "Click to retry starting MCP server"
+        elseif not attached_pid or attached_pid == 0 then
+            lines[#lines + 1] = "Auto-starts when you attach to a process"
+            lines[#lines + 1] = "Click to start manually now"
         else
             lines[#lines + 1] = "Click to start MCP server"
         end
@@ -2337,6 +2351,8 @@ local function apply_ui_status(status)
                 it.status_header.Caption = string.format("MCP: Online  —  127.0.0.1:%d", port)
             elseif last_error and last_error ~= "" then
                 it.status_header.Caption = string.format("MCP: Error  —  Port %d unavailable", cfg_port)
+            elseif not attached_pid or attached_pid == 0 then
+                it.status_header.Caption = "MCP: Standby  —  Attach a process"
             else
                 it.status_header.Caption = string.format("MCP: Stopped  —  Port %d", cfg_port)
             end

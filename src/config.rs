@@ -37,7 +37,7 @@ impl Default for Config {
         Self {
             port: 8765,
             auto_port_fallback: true,
-            auto_start: true,
+            auto_start: false,
             auto_start_on_attach: true,
             profile: Profile::Full,
             toolset: vec!["all".to_string()],
@@ -108,6 +108,7 @@ mod tests {
         assert_eq!(cfg.profile, Profile::Full);
         assert!(cfg.allow_shell);
         assert!(cfg.auto_port_fallback);
+        assert!(!cfg.auto_start);
         assert!(cfg.auto_start_on_attach);
         assert_eq!(cfg.port, 8765);
         assert_eq!(cfg.toolset, vec!["all".to_string()]);

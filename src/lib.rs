@@ -614,6 +614,21 @@ pub unsafe extern "system" fn CEPlugin_GetVersion(
     })
 }
 
+/// Decides whether the MCP HTTP server should start immediately during `CEPlugin_InitializePlugin`.
+/// When `auto_start_on_attach` is enabled (default), the server stays stopped on an empty CE launch
+/// (`No Process Selected`) and starts automatically as soon as a target process is attached.
+pub fn should_auto_start_on_init(
+    auto_start: bool,
+    auto_start_on_attach: bool,
+    attached_pid: Option<u32>,
+) -> bool {
+    if auto_start_on_attach {
+        attached_pid.is_some()
+    } else {
+        auto_start
+    }
+}
+
 /// Cheat Engine SDK v6 plugin initialization export.
 ///
 /// # Safety
@@ -643,6 +658,7 @@ pub unsafe extern "system" fn CEPlugin_InitializePlugin(
         let config_path = Config::default_config_path();
         let config = Config::load_or_default(&config_path);
         let auto_start = config.auto_start;
+        let auto_start_on_attach = config.auto_start_on_attach;
 
         let memory = Arc::new(CeMemoryBackend::new(copied));
         let lua: Arc<dyn LuaExecutor> = match (LuaApi::load_from_process(), copied.get_lua_state) {
@@ -708,16 +724,15 @@ pub unsafe extern "system" fn CEPlugin_InitializePlugin(
         });
         *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt.clone());
 
-        let should_start_now = auto_start
-            || (rt.state.memory.attached_pid().is_some()
-                && rt
-                    .state
-                    .config
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .auto_start_on_attach);
+        let should_start_now = should_auto_start_on_init(
+            auto_start,
+            auto_start_on_attach,
+            rt.state.memory.attached_pid(),
+        );
         if should_start_now {
             start_http_server(&rt);
+        } else {
+            rt.state.write_discovery_file();
         }
         install_ce_ui(&rt);
         start_lifecycle_watcher(&rt);
@@ -796,5 +811,20 @@ mod tests {
         assert!(reason.unwrap().contains(&busy_port.to_string()));
         drop(listener);
         drop(blocker);
+    }
+
+    #[test]
+    fn test_should_auto_start_on_init_waits_for_process_attach() {
+        // Default mode (auto_start_on_attach = true): wait while no process is selected,
+        // even if a legacy config.json still had auto_start = true.
+        assert!(!should_auto_start_on_init(false, true, None));
+        assert!(!should_auto_start_on_init(true, true, None));
+        assert!(should_auto_start_on_init(false, true, Some(4242)));
+        assert!(should_auto_start_on_init(true, true, Some(4242)));
+
+        // When auto_start_on_attach = false: fall back to explicit auto_start flag.
+        assert!(should_auto_start_on_init(true, false, None));
+        assert!(!should_auto_start_on_init(false, false, None));
+        assert!(!should_auto_start_on_init(false, false, Some(4242)));
     }
 }
