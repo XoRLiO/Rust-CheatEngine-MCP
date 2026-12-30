@@ -1,600 +1,1357 @@
 <!DOCTYPE html>
-<html lang="en" data-bs-theme="dark">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Rust-CheatEngine-MCP — Control Plane</title>
+  <title>Rust-CheatEngine-MCP</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous">
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Geist:wght@400;500;600&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/motion@11.11.13/dist/motion.js" defer></script>
   <style>
     :root {
-      --bs-body-font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      --bs-font-monospace: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      --bg-canvas: #080a0f;
-      --bg-surface: #0f131b;
-      --bg-elevated: #141925;
-      --bg-subtle: #0b0e14;
-      --border-hairline: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(255, 255, 255, 0.14);
-      --text-primary: #f1f5f9;
-      --text-secondary: #94a3b8;
-      --text-muted: #64748b;
-      --accent-emerald: #10b981;
-      --accent-blue: #3b82f6;
-      --accent-amber: #f59e0b;
-      --accent-rose: #f43f5e;
+      --bg-deep: #0f0f10;
+      --bg-page: #141415;
+      --bg-card: #19191b;
+      --bg-raised: #232325;
+      --bg-hover: #2a2a2d;
+      --border: rgba(237, 237, 237, 0.08);
+      --border-strong: rgba(237, 237, 237, 0.14);
+      --text-primary: #ededed;
+      --text-secondary: #a1a1a6;
+      --text-muted: #85858b;
+      --positive: #4cc38a;
+      --negative: #e5484d;
+      --caution: #e0a040;
+      --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --r-panel: 12px;
+      --r-control: 8px;
+      --r-tag: 6px;
     }
 
-    body {
-      background-color: var(--bg-canvas);
-      background-image:
-        radial-gradient(ellipse 80% 50% at 50% -15%, rgba(59, 130, 246, 0.12), transparent 65%),
-        radial-gradient(ellipse 50% 40% at 85% 0%, rgba(16, 185, 129, 0.07), transparent 60%);
-      background-attachment: fixed;
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg-page);
       color: var(--text-primary);
-      min-height: 100vh;
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
       -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
     }
 
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button, input, select {
+      font: inherit;
+      color: inherit;
+    }
+
+    :focus-visible {
+      outline: 2px solid rgba(237, 237, 237, 0.35);
+      outline-offset: 2px;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .num {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Top bar */
     .topbar {
-      background: rgba(15, 19, 27, 0.78);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      border-bottom: 1px solid var(--border-hairline);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      height: 56px;
+      background: var(--bg-page);
+      border-bottom: 1px solid var(--border);
     }
 
-    .brand-mark {
-      width: 36px;
-      height: 36px;
-      border-radius: 10px;
-      background: linear-gradient(135deg, rgba(59, 130, 246, 0.22), rgba(16, 185, 129, 0.18));
-      border: 1px solid rgba(59, 130, 246, 0.35);
-      display: inline-flex;
+    .topbar-inner {
+      max-width: 1360px;
+      height: 100%;
+      margin: 0 auto;
+      padding: 0 24px;
+      display: flex;
       align-items: center;
-      justify-content: center;
-      color: #93c5fd;
-      font-size: 1.05rem;
-      box-shadow: 0 0 24px rgba(59, 130, 246, 0.14);
+      justify-content: space-between;
+      gap: 16px;
     }
 
-    .surface-card {
-      background: linear-gradient(180deg, rgba(20, 25, 37, 0.85), rgba(15, 19, 27, 0.95));
-      border: 1px solid var(--border-hairline);
-      border-radius: 14px;
-      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-      transition: border-color 0.2s ease, transform 0.2s ease;
-    }
-
-    .surface-card.kpi-card:hover {
-      border-color: var(--border-strong);
-      transform: translateY(-1px);
-    }
-
-    .kpi-label {
-      font-size: 0.72rem;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--text-muted);
-    }
-
-    .kpi-icon {
-      width: 34px;
-      height: 34px;
-      border-radius: 9px;
-      display: inline-flex;
+    .brand {
+      display: flex;
       align-items: center;
-      justify-content: center;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid var(--border-hairline);
-      color: var(--text-secondary);
-      font-size: 0.95rem;
+      gap: 12px;
+      min-width: 0;
     }
 
-    .kpi-value {
-      font-family: var(--bs-font-monospace);
-      font-size: 1.25rem;
-      font-weight: 600;
-      letter-spacing: -0.02em;
+    .brand-glyph {
+      width: 20px;
+      height: 20px;
       color: var(--text-primary);
-    }
-
-    .kpi-value-sm {
-      font-family: var(--bs-font-monospace);
-      font-size: 0.88rem;
-      font-weight: 500;
-      word-break: break-all;
-    }
-
-    .status-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      display: inline-block;
       flex-shrink: 0;
     }
 
-    .status-dot.online {
-      background: var(--accent-emerald);
-      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2), 0 0 12px rgba(16, 185, 129, 0.65);
-    }
-
-    .status-dot.offline {
-      background: var(--accent-rose);
-      box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.2);
-    }
-
-    .status-dot.pending {
-      background: var(--accent-amber);
-      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
-    }
-
-    .section-title {
-      font-size: 0.8rem;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--text-secondary);
-    }
-
-    .btn-glass {
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid var(--border-hairline);
-      color: var(--text-primary);
+    .brand-name {
+      font-size: 15px;
       font-weight: 500;
-      font-size: 0.85rem;
-      padding: 0.5rem 0.9rem;
-      border-radius: 9px;
-      transition: all 0.16s ease;
-    }
-
-    .btn-glass:hover {
-      background: rgba(255, 255, 255, 0.09);
-      border-color: var(--border-strong);
-      color: #fff;
-    }
-
-    .btn-accent {
-      background: linear-gradient(135deg, #2563eb, #1d4ed8);
-      border: 1px solid rgba(96, 165, 250, 0.4);
-      color: #fff;
-      font-weight: 600;
-      font-size: 0.85rem;
-      padding: 0.52rem 1.15rem;
-      border-radius: 9px;
-      box-shadow: 0 4px 16px rgba(37, 99, 235, 0.3);
-      transition: all 0.16s ease;
-    }
-
-    .btn-accent:hover {
-      background: linear-gradient(135deg, #3b82f6, #2563eb);
-      color: #fff;
-      transform: translateY(-1px);
-      box-shadow: 0 6px 20px rgba(37, 99, 235, 0.4);
-    }
-
-    .form-select, .form-control {
-      background-color: var(--bg-subtle);
-      border: 1px solid var(--border-hairline);
+      line-height: 20px;
+      letter-spacing: 0;
       color: var(--text-primary);
-      border-radius: 9px;
-      font-size: 0.875rem;
+      white-space: nowrap;
     }
 
-    .form-select:focus, .form-control:focus {
-      background-color: var(--bg-subtle);
-      border-color: rgba(59, 130, 246, 0.65);
-      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
-      color: var(--text-primary);
+    .version-tag {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--text-muted);
+      padding: 2px 6px;
+      border-radius: var(--r-tag);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
     }
 
-    .form-check-input:checked {
-      background-color: var(--accent-amber);
-      border-color: var(--accent-amber);
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-shrink: 0;
     }
 
-    .badge-soft-success {
-      background: rgba(16, 185, 129, 0.13);
-      color: #34d399;
-      border: 1px solid rgba(16, 185, 129, 0.25);
-    }
-
-    .badge-soft-danger {
-      background: rgba(244, 63, 94, 0.13);
-      color: #fb7185;
-      border: 1px solid rgba(244, 63, 94, 0.25);
-    }
-
-    .badge-soft-primary {
-      background: rgba(59, 130, 246, 0.13);
-      color: #60a5fa;
-      border: 1px solid rgba(59, 130, 246, 0.25);
-    }
-
-    .badge-soft-warning {
-      background: rgba(245, 158, 11, 0.13);
-      color: #fbbf24;
-      border: 1px solid rgba(245, 158, 11, 0.25);
-    }
-
-    .badge-soft-neutral {
-      background: rgba(148, 163, 184, 0.1);
+    .stream-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
       color: var(--text-secondary);
-      border: 1px solid var(--border-hairline);
     }
 
-    .log-terminal {
-      background: var(--bg-subtle);
-      border: 1px solid var(--border-hairline);
-      border-radius: 11px;
-      height: 360px;
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+      transition: background-color 160ms var(--ease);
+    }
+
+    .dot.online { background: var(--positive); }
+    .dot.offline { background: var(--negative); }
+    .dot.pending { background: var(--caution); }
+
+    .divider-v {
+      width: 1px;
+      height: 16px;
+      background: var(--border);
+    }
+
+    .author-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--text-secondary);
+      transition: color 140ms var(--ease);
+    }
+
+    .author-link:hover {
+      color: var(--text-primary);
+    }
+
+    .author-link .muted {
+      color: var(--text-muted);
+    }
+
+    /* Main container */
+    .shell {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 24px 24px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--r-panel);
+    }
+
+    /* Band 1: Unified telemetry bar */
+    .telemetry-bar {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      overflow: hidden;
+    }
+
+    .stat-cell {
+      padding: 20px 24px;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .stat-cell:last-child {
+      border-right: none;
+    }
+
+    .stat-label {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 400;
+      color: var(--text-muted);
+    }
+
+    .stat-value-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 32px;
+      min-width: 0;
+    }
+
+    .stat-figure {
+      font-size: 24px;
+      line-height: 32px;
+      font-weight: 500;
+      letter-spacing: -0.015em;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stat-figure.endpoint {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      line-height: 32px;
+      font-weight: 400;
+      letter-spacing: 0;
+    }
+
+    .stat-meta {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .keycap {
+      display: inline-flex;
+      align-items: center;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: var(--r-tag);
+      background: var(--bg-raised);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 16px;
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+
+    .keycap.caution {
+      color: var(--caution);
+      border-color: rgba(224, 160, 64, 0.28);
+      background: rgba(224, 160, 64, 0.08);
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: var(--r-tag);
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease), transform 120ms var(--ease);
+    }
+
+    .icon-btn:hover {
+      background: var(--bg-raised);
+      border-color: var(--border);
+      color: var(--text-primary);
+    }
+
+    .icon-btn:active {
+      transform: scale(0.96);
+    }
+
+    /* Band 2: Asymmetric split (Latency chart + Quick connect) */
+    .split-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
+      gap: 20px;
+    }
+
+    .split-grid > .panel {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .panel-head {
+      min-height: 60px;
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .panel-title {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .panel-body {
+      padding: 20px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .metrics-inline {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--text-muted);
+    }
+
+    .metrics-inline strong {
+      font-weight: 500;
+      color: var(--text-primary);
+      margin-left: 4px;
+    }
+
+    /* Latency SVG chart */
+    .chart-well {
+      position: relative;
+      flex: 1;
+      min-height: 196px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--r-control);
+      padding: 16px 16px 12px 12px;
+      display: flex;
+      gap: 12px;
+    }
+
+    .chart-yaxis {
+      width: 44px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      text-align: right;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+      line-height: 12px;
+      color: var(--text-muted);
+      user-select: none;
+    }
+
+    .chart-plot {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+    }
+
+    .chart-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .chart-grid-line {
+      stroke: rgba(237, 237, 237, 0.07);
+      stroke-width: 1;
+    }
+
+    .chart-bar {
+      cursor: pointer;
+      transform-box: fill-box;
+      transform-origin: bottom;
+      transition: opacity 140ms var(--ease);
+    }
+
+    .chart-bar:hover {
+      opacity: 1 !important;
+    }
+
+    .chart-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      pointer-events: none;
+    }
+
+    .chart-empty-title {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .chart-empty-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .chart-tooltip {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      padding: 6px 10px;
+      border-radius: var(--r-tag);
+      background: var(--bg-raised);
+      border: 1px solid var(--border-strong);
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(-2px);
+      transition: opacity 140ms var(--ease), transform 140ms var(--ease);
+    }
+
+    .chart-tooltip.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* Segmented control */
+    .segmented {
+      display: inline-flex;
+      padding: 2px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--r-control);
+      gap: 2px;
+    }
+
+    .seg-btn {
+      height: 28px;
+      padding: 0 10px;
+      border: 1px solid transparent;
+      border-radius: var(--r-tag);
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+    }
+
+    .seg-btn:hover {
+      color: var(--text-secondary);
+    }
+
+    .seg-btn.active {
+      background: var(--bg-raised);
+      border-color: var(--border);
+      color: var(--text-primary);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    /* Code well */
+    .connect-body {
+      padding: 20px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      justify-content: space-between;
+    }
+
+    .code-well {
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--r-control);
+      padding: 14px 16px;
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 19px;
+      color: var(--text-secondary);
+      overflow-x: auto;
+      min-height: 132px;
+      white-space: pre;
+    }
+
+    .connect-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .connect-hint {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Buttons */
+    .btn {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: var(--r-control);
+      border: 1px solid var(--border);
+      background: var(--bg-raised);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease), transform 120ms var(--ease);
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: scale(0.98);
+    }
+
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: #ededed;
+      border-color: #ededed;
+      color: #141415;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: #ffffff;
+      border-color: #ffffff;
+      color: #0f0f10;
+    }
+
+    .btn-ghost {
+      background: transparent;
+      border-color: var(--border);
+      color: var(--text-secondary);
+      box-shadow: none;
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--bg-raised);
+      color: var(--text-primary);
+    }
+
+    .btn-sm {
+      height: 32px;
+      padding: 0 12px;
+      font-size: 12px;
+    }
+
+    .btn svg, .icon-btn svg, .search-wrap svg, .author-link svg, .select-chevron {
+      width: 16px;
+      height: 16px;
+      stroke-width: 1.5;
+      flex-shrink: 0;
+    }
+
+    /* Band 3: Runtime policy */
+    .policy-row {
+      padding: 16px 20px;
+      display: grid;
+      grid-template-columns: minmax(180px, 1fr) minmax(180px, 1fr) minmax(200px, auto) auto;
+      gap: 16px;
+      align-items: end;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .field-label {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--text-muted);
+    }
+
+    .select-wrap {
+      position: relative;
+    }
+
+    .select-control {
+      width: 100%;
+      height: 36px;
+      padding: 0 32px 0 12px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--r-control);
+      color: var(--text-primary);
+      font-size: 13px;
+      appearance: none;
+      cursor: pointer;
+      transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+    }
+
+    .select-control:hover {
+      border-color: var(--border-strong);
+    }
+
+    .select-control:focus {
+      outline: none;
+      border-color: rgba(237, 237, 237, 0.35);
+    }
+
+    .select-chevron {
+      position: absolute;
+      right: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    .toggle-field {
+      height: 36px;
+      padding: 0 12px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--r-control);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 140ms var(--ease);
+    }
+
+    .toggle-field:hover {
+      border-color: var(--border-strong);
+    }
+
+    .toggle-text {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .switch {
+      position: relative;
+      width: 34px;
+      height: 20px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      position: absolute;
+      opacity: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    .switch-track {
+      position: absolute;
+      inset: 0;
+      border-radius: 10px;
+      background: var(--bg-raised);
+      border: 1px solid var(--border-strong);
+      transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+    }
+
+    .switch-thumb {
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--text-secondary);
+      transition: transform 160ms var(--ease), background-color 160ms var(--ease);
+    }
+
+    .switch input:checked + .switch-track {
+      background: rgba(224, 160, 64, 0.22);
+      border-color: rgba(224, 160, 64, 0.55);
+    }
+
+    .switch input:checked + .switch-track .switch-thumb {
+      transform: translateX(14px);
+      background: var(--caution);
+    }
+
+    .switch input:focus-visible + .switch-track {
+      outline: 2px solid rgba(237, 237, 237, 0.35);
+      outline-offset: 2px;
+    }
+
+    .policy-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 12px;
+    }
+
+    .dirty-note {
+      font-size: 12px;
+      color: var(--caution);
+      opacity: 0;
+      transition: opacity 160ms var(--ease);
+    }
+
+    .dirty-note.visible {
+      opacity: 1;
+    }
+
+    /* Band 4: Live request log table */
+    .log-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .search-wrap {
+      position: relative;
+      width: 220px;
+    }
+
+    .search-wrap svg {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    .search-input {
+      width: 100%;
+      height: 32px;
+      padding: 0 12px 0 32px;
+      background: var(--bg-deep);
+      border: 1px solid var(--border);
+      border-radius: var(--r-control);
+      color: var(--text-primary);
+      font-size: 12px;
+      transition: border-color 140ms var(--ease);
+    }
+
+    .search-input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .search-input:focus {
+      outline: none;
+      border-color: rgba(237, 237, 237, 0.35);
+    }
+
+    .log-table-wrap {
+      background: var(--bg-deep);
+      border-radius: 0 0 var(--r-panel) var(--r-panel);
+      overflow: hidden;
+    }
+
+    .log-header, .log-row {
+      display: grid;
+      grid-template-columns: 76px minmax(180px, 260px) 88px minmax(0, 1fr) 84px;
+      gap: 16px;
+      align-items: center;
+      padding: 0 20px;
+    }
+
+    .log-header {
+      height: 36px;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .log-header .right, .log-row .right {
+      text-align: right;
+    }
+
+    .log-scroll {
+      height: 340px;
       overflow-y: auto;
-      font-family: var(--bs-font-monospace);
-      font-size: 0.8rem;
     }
 
     .log-row {
-      display: grid;
-      grid-template-columns: 62px minmax(170px, 240px) 78px 1fr;
-      gap: 12px;
-      align-items: center;
-      padding: 9px 14px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.045);
-      transition: background-color 0.12s ease;
+      height: 36px;
+      border-bottom: 1px solid rgba(237, 237, 237, 0.05);
+      font-size: 12px;
+      cursor: pointer;
+      transition: background-color 120ms var(--ease);
     }
 
     .log-row:hover {
-      background: rgba(255, 255, 255, 0.025);
+      background: rgba(237, 237, 237, 0.03);
+    }
+
+    .log-row.selected {
+      background: var(--bg-raised);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
     }
 
     .log-row:last-child {
       border-bottom: none;
     }
 
+    .status-cell {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .status-cell.ok { color: var(--positive); }
+    .status-cell.err { color: var(--negative); }
+
     .log-tool {
-      color: #93c5fd;
-      font-weight: 500;
+      font-family: var(--font-mono);
+      color: var(--text-primary);
+      white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      white-space: nowrap;
     }
 
     .log-ms {
-      color: var(--text-muted);
-      text-align: right;
+      font-family: var(--font-mono);
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
     }
 
-    .log-msg {
-      color: var(--text-secondary);
+    .log-detail {
+      color: var(--text-muted);
+      white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      white-space: nowrap;
     }
 
-    .config-preview {
-      background: var(--bg-subtle);
-      border: 1px solid var(--border-hairline);
-      border-radius: 10px;
-      font-family: var(--bs-font-monospace);
-      font-size: 0.78rem;
-      color: #cbd5e1;
-      padding: 12px 14px;
-      margin: 0;
-      overflow-x: auto;
+    .log-detail.has-err {
+      color: var(--negative);
     }
 
-    .filter-pills .btn {
-      font-size: 0.76rem;
-      padding: 0.28rem 0.65rem;
-      border-radius: 7px;
-      border: 1px solid var(--border-hairline);
+    .log-time {
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .log-empty {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 24px;
+      text-align: center;
+    }
+
+    .log-empty-title {
+      font-size: 13px;
       color: var(--text-secondary);
+    }
+
+    .log-empty-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .log-inspector {
+      display: none;
+      padding: 12px 20px;
+      background: var(--bg-card);
+      border-top: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-secondary);
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .log-inspector.open {
+      display: flex;
+    }
+
+    .log-inspector-text {
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Custom subtle scrollbar */
+    .log-scroll::-webkit-scrollbar,
+    .code-well::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    .log-scroll::-webkit-scrollbar-track,
+    .code-well::-webkit-scrollbar-track {
       background: transparent;
     }
 
-    .filter-pills .btn.active {
-      background: rgba(59, 130, 246, 0.16);
-      border-color: rgba(59, 130, 246, 0.4);
-      color: #93c5fd;
+    .log-scroll::-webkit-scrollbar-thumb,
+    .code-well::-webkit-scrollbar-thumb {
+      background: rgba(237, 237, 237, 0.14);
+      border-radius: 4px;
     }
 
-    .log-terminal::-webkit-scrollbar { width: 8px; }
-    .log-terminal::-webkit-scrollbar-track { background: transparent; }
-    .log-terminal::-webkit-scrollbar-thumb {
-      background: rgba(148, 163, 184, 0.2);
-      border-radius: 999px;
-    }
-    .log-terminal::-webkit-scrollbar-thumb:hover {
-      background: rgba(148, 163, 184, 0.35);
+    .log-scroll::-webkit-scrollbar-thumb:hover,
+    .code-well::-webkit-scrollbar-thumb:hover {
+      background: rgba(237, 237, 237, 0.24);
     }
 
-    .toast-custom {
-      background: rgba(20, 25, 37, 0.96);
+    /* Quiet toast */
+    .toast-host {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      z-index: 40;
+      pointer-events: none;
+    }
+
+    .toast-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-radius: var(--r-control);
+      background: var(--bg-raised);
       border: 1px solid var(--border-strong);
-      backdrop-filter: blur(12px);
-      border-radius: 11px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      font-size: 13px;
+      color: var(--text-primary);
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity 180ms var(--ease), transform 180ms var(--ease);
     }
 
-    @media (max-width: 767.98px) {
-      .log-row {
-        grid-template-columns: 56px 1fr 64px;
+    .toast-pill.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @media (max-width: 1024px) {
+      .telemetry-bar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
       }
-      .log-msg {
-        grid-column: 1 / -1;
+      .stat-cell:nth-child(2) { border-right: none; }
+      .stat-cell:nth-child(1), .stat-cell:nth-child(2) {
+        border-bottom: 1px solid var(--border);
+      }
+      .split-grid {
+        grid-template-columns: 1fr;
+      }
+      .policy-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 680px) {
+      .topbar-inner, .shell {
+        padding-left: 16px;
+        padding-right: 16px;
+      }
+      .telemetry-bar, .policy-row {
+        grid-template-columns: 1fr;
+      }
+      .stat-cell {
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      .stat-cell:last-child {
+        border-bottom: none;
+      }
+      .log-header, .log-row {
+        grid-template-columns: 64px minmax(0, 1fr) 72px;
+        padding: 0 14px;
+      }
+      .col-detail, .col-time {
+        display: none;
+      }
+      .search-wrap {
+        width: 100%;
       }
     }
   </style>
 </head>
 <body>
-  <nav class="topbar sticky-top py-3">
-    <div class="container-xl d-flex flex-wrap justify-content-between align-items-center gap-3">
-      <div class="d-flex align-items-center gap-3">
-        <div class="brand-mark"><i class="bi bi-cpu"></i></div>
-        <div>
-          <div class="d-flex align-items-center gap-2">
-            <span class="fw-semibold fs-6 tracking-tight">Rust-CheatEngine-MCP</span>
-            <span id="ver" class="badge rounded-pill badge-soft-neutral font-monospace fw-medium">v—</span>
-          </div>
-          <div class="small" style="color:var(--text-muted);font-size:0.76rem">Local Model Context Protocol Bridge</div>
-        </div>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-glyph" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="2.5" y="2.5" width="15" height="15" rx="3" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M6.5 10H9L10.5 7L12 13L13.5 10H14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="brand-name">Rust-CheatEngine-MCP</span>
+        <span id="ver" class="version-tag">v—</span>
       </div>
 
-      <div class="d-flex align-items-center gap-3">
-        <span id="sseBadge" class="badge rounded-pill badge-soft-neutral d-inline-flex align-items-center gap-2 px-3 py-2 fw-medium">
-          <span class="status-dot pending" id="sseDot"></span>
+      <div class="topbar-right">
+        <div class="stream-indicator" id="sseIndicator">
+          <span class="dot pending" id="sseDot"></span>
           <span id="sseText">Connecting</span>
-        </span>
-        <a href="https://xorlio.net" target="_blank" rel="noopener" class="text-decoration-none d-inline-flex align-items-center gap-1 small fw-medium" style="color:var(--text-secondary)">
+        </div>
+        <span class="divider-v" aria-hidden="true"></span>
+        <a class="author-link" href="https://xorlio.net" target="_blank" rel="noopener">
           <span>XoRLiO</span>
-          <span style="color:var(--text-muted)">&middot;</span>
-          <span class="text-primary">xorlio.net</span>
-          <i class="bi bi-box-arrow-up-right ms-1" style="font-size:0.72rem;color:var(--text-muted)"></i>
+          <span class="muted">xorlio.net</span>
+          <i data-lucide="arrow-up-right"></i>
         </a>
       </div>
     </div>
-  </nav>
+  </header>
 
-  <main class="container-xl py-4">
-    <!-- KPI Row -->
-    <div class="row g-3 mb-4">
-      <div class="col-12 col-sm-6 col-xl-3">
-        <div class="surface-card kpi-card p-3 h-100">
-          <div class="d-flex justify-content-between align-items-center mb-3">
-            <span class="kpi-label">Server Status</span>
-            <span class="kpi-icon"><i class="bi bi-activity"></i></span>
+  <main class="shell">
+    <!-- Band 1: Unified Telemetry Bar -->
+    <section class="panel telemetry-bar" data-reveal>
+      <div class="stat-cell">
+        <div class="stat-label">Server status</div>
+        <div class="stat-value-row">
+          <span class="dot pending" id="serverDot"></span>
+          <span class="stat-figure" id="status">Loading</span>
+        </div>
+        <div class="stat-meta mono" id="portMeta">127.0.0.1:—</div>
+      </div>
+
+      <div class="stat-cell">
+        <div class="stat-label">Attached process</div>
+        <div class="stat-value-row">
+          <span class="stat-figure mono" id="pid">—</span>
+          <span class="keycap" id="archBadge" style="display:none">x64</span>
+        </div>
+        <div class="stat-meta" id="pidMeta">Target memory handle</div>
+      </div>
+
+      <div class="stat-cell">
+        <div class="stat-label">Security profile</div>
+        <div class="stat-value-row">
+          <span class="stat-figure" id="prof" style="text-transform:capitalize">—</span>
+          <span class="keycap caution" id="shellTag" style="display:none">shell</span>
+        </div>
+        <div class="stat-meta mono" id="toolsetMeta">toolset: —</div>
+      </div>
+
+      <div class="stat-cell">
+        <div class="stat-label">MCP endpoint</div>
+        <div class="stat-value-row" style="justify-content:space-between">
+          <span class="stat-figure endpoint" id="mcpUrl" title="">—</span>
+          <button type="button" class="icon-btn" id="btnQuickCopyUrl" title="Copy MCP URL" onclick="copyWithIcon(state.mcp_url, 'MCP URL copied', this)">
+            <i data-lucide="copy"></i>
+          </button>
+        </div>
+        <div class="stat-meta">Streamable HTTP</div>
+      </div>
+    </section>
+
+    <!-- Band 2: Focal Latency Instrument + Quick Connect -->
+    <section class="split-grid" data-reveal>
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">Tool call latency</span>
+          <div class="metrics-inline mono">
+            <span>Avg<strong id="metricAvg">—</strong></span>
+            <span>P95<strong id="metricP95">—</strong></span>
+            <span>Errors<strong id="metricErr">0%</strong></span>
           </div>
-          <div id="status" class="kpi-value d-flex align-items-center gap-2">
-            <span class="status-dot pending"></span><span>Loading...</span>
+        </div>
+        <div class="panel-body">
+          <div class="chart-well" id="chartWell">
+            <div class="chart-yaxis">
+              <span id="axisMax">20ms</span>
+              <span id="axisMid">10ms</span>
+              <span>0ms</span>
+            </div>
+            <div class="chart-plot" id="chartPlot">
+              <svg class="chart-svg" id="latencySvg" aria-label="Tool call latency chart"></svg>
+            </div>
+            <div class="chart-tooltip" id="chartTooltip">
+              <span class="dot" id="ttDot"></span>
+              <span class="mono" id="ttTool"></span>
+              <span class="mono" id="ttMs" style="color:var(--text-secondary)"></span>
+            </div>
+            <div class="chart-empty" id="chartEmpty">
+              <div class="chart-empty-title">No tool calls recorded yet</div>
+              <div class="chart-empty-sub">Response latency appears here as requests arrive</div>
+            </div>
           </div>
-          <div id="portMeta" class="small mt-2 font-monospace" style="color:var(--text-muted);font-size:0.75rem">Port —</div>
         </div>
       </div>
 
-      <div class="col-12 col-sm-6 col-xl-3">
-        <div class="surface-card kpi-card p-3 h-100">
-          <div class="d-flex justify-content-between align-items-center mb-3">
-            <span class="kpi-label">Attached Process</span>
-            <span class="kpi-icon"><i class="bi bi-crosshair"></i></span>
+      <div class="panel">
+        <div class="panel-head">
+          <span class="panel-title">Quick connect</span>
+          <div class="segmented" role="tablist" aria-label="Connection format">
+            <button type="button" class="seg-btn active" data-tab="claude" onclick="selectConnectTab('claude', this)">Claude / Cursor</button>
+            <button type="button" class="seg-btn" data-tab="mcp" onclick="selectConnectTab('mcp', this)">MCP URL</button>
+            <button type="button" class="seg-btn" data-tab="sse" onclick="selectConnectTab('sse', this)">SSE</button>
           </div>
-          <div class="d-flex align-items-center gap-2">
-            <div id="pid" class="kpi-value">—</div>
-            <span id="archBadge" class="badge rounded-pill badge-soft-neutral font-monospace d-none">x64</span>
-          </div>
-          <div id="pidMeta" class="small mt-2" style="color:var(--text-muted);font-size:0.75rem">Target memory context</div>
         </div>
-      </div>
-
-      <div class="col-12 col-sm-6 col-xl-3">
-        <div class="surface-card kpi-card p-3 h-100">
-          <div class="d-flex justify-content-between align-items-center mb-3">
-            <span class="kpi-label">MCP Endpoint</span>
-            <span class="kpi-icon"><i class="bi bi-plug"></i></span>
-          </div>
-          <div id="mcpUrl" class="kpi-value-sm text-truncate" title="">—</div>
-          <div class="small mt-2" style="color:var(--text-muted);font-size:0.75rem">Streamable HTTP transport</div>
-        </div>
-      </div>
-
-      <div class="col-12 col-sm-6 col-xl-3">
-        <div class="surface-card kpi-card p-3 h-100">
-          <div class="d-flex justify-content-between align-items-center mb-3">
-            <span class="kpi-label">Security Profile</span>
-            <span class="kpi-icon"><i class="bi bi-shield-lock"></i></span>
-          </div>
-          <div id="prof" class="kpi-value text-capitalize">—</div>
-          <div id="toolsetMeta" class="small mt-2 font-monospace" style="color:var(--text-muted);font-size:0.75rem">Toolset: —</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Middle Row: Quick Connect + Settings -->
-    <div class="row g-3 mb-4">
-      <div class="col-12 col-lg-5">
-        <div class="surface-card p-4 h-100 d-flex flex-column justify-content-between">
-          <div>
-            <div class="d-flex justify-content-between align-items-center mb-3">
-              <div class="d-flex align-items-center gap-2">
-                <i class="bi bi-link-45deg text-primary"></i>
-                <span class="section-title">Quick Connect</span>
-              </div>
-              <span class="badge rounded-pill badge-soft-primary font-monospace">127.0.0.1</span>
-            </div>
-            <p class="small mb-3" style="color:var(--text-secondary)">
-              Copy a ready-to-use endpoint or JSON snippet for Claude Desktop, Cursor, or compatible MCP clients.
-            </p>
-            <div class="d-flex flex-wrap gap-2 mb-3">
-              <button type="button" class="btn btn-glass d-inline-flex align-items-center gap-2" onclick="copyText(state.mcp_url, 'MCP URL copied')">
-                <i class="bi bi-clipboard"></i><span>Copy MCP URL</span>
-              </button>
-              <button type="button" class="btn btn-glass d-inline-flex align-items-center gap-2" onclick="copyClientConfig('claude')">
-                <i class="bi bi-braces"></i><span>Claude / Cursor JSON</span>
-              </button>
-              <button type="button" class="btn btn-glass d-inline-flex align-items-center gap-2" onclick="copyClientConfig('sse')">
-                <i class="bi bi-broadcast"></i><span>Legacy SSE URL</span>
-              </button>
-            </div>
-          </div>
-          <pre id="jsonPreview" class="config-preview">{ "mcpServers": { "cheat-engine": { "url": "..." } } }</pre>
-        </div>
-      </div>
-
-      <div class="col-12 col-lg-7">
-        <div class="surface-card p-4 h-100 d-flex flex-column justify-content-between">
-          <div>
-            <div class="d-flex justify-content-between align-items-center mb-3">
-              <div class="d-flex align-items-center gap-2">
-                <i class="bi bi-sliders text-primary"></i>
-                <span class="section-title">Runtime Policy &amp; Toolset</span>
-              </div>
-              <span id="dirtyBadge" class="badge rounded-pill badge-soft-warning d-none">Unsaved changes</span>
-            </div>
-
-            <div class="row g-3">
-              <div class="col-12 col-md-6">
-                <label for="selProfile" class="form-label small fw-medium mb-1" style="color:var(--text-secondary)">Security Profile</label>
-                <select id="selProfile" class="form-select" onchange="markDirty()">
-                  <option value="readonly">readonly — Inspect memory &amp; symbols only</option>
-                  <option value="analysis">analysis — Disassembly, scans &amp; pointers</option>
-                  <option value="patch">patch — Memory writes &amp; code injection</option>
-                  <option value="full">full — Unrestricted debugger &amp; Lua bridge</option>
-                </select>
-              </div>
-              <div class="col-12 col-md-6">
-                <label for="selToolset" class="form-label small fw-medium mb-1" style="color:var(--text-secondary)">Active Toolset</label>
-                <select id="selToolset" class="form-select" onchange="markDirty()">
-                  <option value="all">all — Complete MCP tool catalog</option>
-                  <option value="minimal">minimal — Core read &amp; process tools</option>
-                  <option value="reverse">reverse — RE, disassembly &amp; structures</option>
-                  <option value="unity">unity — Unity / Mono inspection</option>
-                  <option value="unreal">unreal — Unreal Engine inspection</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="mt-3 p-3 rounded-3 d-flex justify-content-between align-items-center gap-3" style="background:rgba(245,158,11,0.05);border:1px solid rgba(245,158,11,0.16)">
-              <div>
-                <div class="small fw-semibold d-flex align-items-center gap-2">
-                  <i class="bi bi-terminal text-warning"></i>
-                  <span>Allow Shell Execution (<code class="text-warning">allow_shell</code>)</span>
-                </div>
-                <div class="small" style="color:var(--text-muted);font-size:0.76rem">
-                  Permits AI clients to invoke host command execution tools. Keep disabled unless required.
-                </div>
-              </div>
-              <div class="form-check form-switch m-0">
-                <input class="form-check-input" type="checkbox" role="switch" id="chkShell" style="width:2.6rem;height:1.35rem;cursor:pointer" onchange="markDirty()">
-              </div>
-            </div>
-          </div>
-
-          <div class="d-flex justify-content-between align-items-center pt-3 mt-3" style="border-top:1px solid var(--border-hairline)">
-            <span class="small" style="color:var(--text-muted)">Changes apply immediately and notify connected MCP clients.</span>
-            <button id="btnSave" type="button" class="btn btn-accent d-inline-flex align-items-center gap-2" onclick="saveConfig()">
-              <i class="bi bi-check2-circle"></i><span>Save Settings</span>
+        <div class="connect-body">
+          <pre class="code-well" id="connectSnippet">Loading endpoint...</pre>
+          <div class="connect-footer">
+            <span class="connect-hint" id="connectHint">Paste into mcpServers configuration</span>
+            <button type="button" class="btn btn-sm" id="btnCopySnippet" onclick="copyActiveSnippet(this)">
+              <i data-lucide="copy"></i>
+              <span>Copy snippet</span>
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </section>
 
-    <!-- Live AI Request Log -->
-    <div class="surface-card p-4">
-      <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
-        <div class="d-flex align-items-center gap-3">
-          <div class="d-flex align-items-center gap-2">
-            <i class="bi bi-terminal-split text-primary"></i>
-            <span class="section-title">Live AI Request Log</span>
+    <!-- Band 3: Runtime Policy -->
+    <section class="panel" data-reveal>
+      <div class="panel-head">
+        <span class="panel-title">Runtime policy</span>
+        <span class="stat-meta">Applies immediately and notifies connected clients</span>
+      </div>
+      <div class="policy-row">
+        <div class="field">
+          <label class="field-label" for="selProfile">Profile</label>
+          <div class="select-wrap">
+            <select id="selProfile" class="select-control" onchange="markDirty()">
+              <option value="readonly">readonly — Memory &amp; symbols</option>
+              <option value="analysis">analysis — Disassembly &amp; scans</option>
+              <option value="patch">patch — Memory writes &amp; injection</option>
+              <option value="full">full — Debugger &amp; Lua bridge</option>
+            </select>
+            <i data-lucide="chevron-down" class="select-chevron"></i>
           </div>
-          <span id="logCount" class="badge rounded-pill badge-soft-neutral font-monospace">0 events</span>
         </div>
 
-        <div class="d-flex flex-wrap align-items-center gap-2">
-          <div class="input-group input-group-sm" style="width:220px">
-            <span class="input-group-text bg-transparent" style="border-color:var(--border-hairline);color:var(--text-muted)">
-              <i class="bi bi-search"></i>
+        <div class="field">
+          <label class="field-label" for="selToolset">Toolset</label>
+          <div class="select-wrap">
+            <select id="selToolset" class="select-control" onchange="markDirty()">
+              <option value="all">all — Full catalog</option>
+              <option value="minimal">minimal — Core read &amp; process</option>
+              <option value="reverse">reverse — Disassembly &amp; structs</option>
+              <option value="unity">unity — Unity / Mono</option>
+              <option value="unreal">unreal — Unreal Engine</option>
+            </select>
+            <i data-lucide="chevron-down" class="select-chevron"></i>
+          </div>
+        </div>
+
+        <div class="field">
+          <span class="field-label">Host execution</span>
+          <label class="toggle-field" for="chkShell">
+            <span class="toggle-text">
+              <span>Shell access</span>
+              <span class="keycap">allow_shell</span>
             </span>
-            <input id="logSearch" type="text" class="form-control" placeholder="Filter tool name..." oninput="renderLogs()">
+            <span class="switch">
+              <input type="checkbox" id="chkShell" onchange="markDirty()">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="policy-actions">
+          <span class="dirty-note" id="dirtyNote">Unsaved</span>
+          <button type="button" class="btn btn-primary" id="btnSave" onclick="saveConfig()">
+            <span>Save changes</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 4: Live Request Log -->
+    <section class="panel" data-reveal>
+      <div class="panel-head">
+        <div style="display:flex;align-items:center;gap:12px">
+          <span class="panel-title">Live request log</span>
+          <span class="stat-meta mono" id="logCount">0 calls</span>
+        </div>
+
+        <div class="log-controls">
+          <div class="search-wrap">
+            <i data-lucide="search"></i>
+            <input id="logSearch" type="text" class="search-input" placeholder="Filter by tool" oninput="renderLogs()">
           </div>
 
-          <div class="btn-group filter-pills" role="group" aria-label="Log status filter">
-            <button type="button" class="btn active" data-filter="all" onclick="setLogFilter('all', this)">All</button>
-            <button type="button" class="btn" data-filter="ok" onclick="setLogFilter('ok', this)">OK</button>
-            <button type="button" class="btn" data-filter="err" onclick="setLogFilter('err', this)">Errors</button>
+          <div class="segmented" role="group" aria-label="Filter by status">
+            <button type="button" class="seg-btn active" onclick="setLogFilter('all', this)">All</button>
+            <button type="button" class="seg-btn" onclick="setLogFilter('ok', this)">OK</button>
+            <button type="button" class="seg-btn" onclick="setLogFilter('err', this)">Errors</button>
           </div>
 
-          <button type="button" class="btn btn-glass btn-sm d-inline-flex align-items-center gap-1" onclick="clearLogs()">
-            <i class="bi bi-trash3"></i><span>Clear</span>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="clearLogs()">
+            <i data-lucide="trash-2"></i>
+            <span>Clear</span>
           </button>
         </div>
       </div>
 
-      <div id="logs" class="log-terminal">
-        <div class="h-100 d-flex flex-column justify-content-center align-items-center text-center p-4" style="color:var(--text-muted)">
-          <i class="bi bi-inbox fs-3 mb-2 opacity-50"></i>
-          <div class="small fw-medium">Waiting for MCP tool calls...</div>
-          <div style="font-size:0.75rem">Incoming AI requests will stream here in real time.</div>
+      <div class="log-table-wrap">
+        <div class="log-header">
+          <span>Status</span>
+          <span>Tool</span>
+          <span class="right">Latency</span>
+          <span class="col-detail">Details</span>
+          <span class="col-time right">Time</span>
+        </div>
+        <div class="log-scroll" id="logs">
+          <div class="log-empty">
+            <div class="log-empty-title">Waiting for MCP tool calls</div>
+            <div class="log-empty-sub">Incoming requests stream here in real time</div>
+          </div>
+        </div>
+        <div class="log-inspector" id="logInspector">
+          <div class="log-inspector-text" id="logInspectorText"></div>
+          <button type="button" class="icon-btn" title="Close details" onclick="closeInspector()">
+            <i data-lucide="x"></i>
+          </button>
         </div>
       </div>
-    </div>
+    </section>
   </main>
 
-  <!-- Toast Container -->
-  <div class="toast-container position-fixed bottom-0 end-0 p-3">
-    <div id="appToast" class="toast toast-custom align-items-center border-0" role="status" aria-live="polite" aria-atomic="true">
-      <div class="d-flex align-items-center px-3 py-2">
-        <i id="toastIcon" class="bi bi-check-circle-fill text-success me-2"></i>
-        <div id="toastBody" class="toast-body p-0 small fw-medium text-light">Done</div>
-      </div>
+  <div class="toast-host" aria-live="polite" aria-atomic="true">
+    <div class="toast-pill" id="toastPill">
+      <span class="dot online" id="toastDot"></span>
+      <span id="toastText">Saved</span>
     </div>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
   <script>
+    const EASE = [0.22, 1, 0.36, 1];
     let state = {};
     let logItems = [];
     let logFilter = 'all';
+    let connectTab = 'claude';
+    let selectedIdx = -1;
     let formDirty = false;
     let formInitialized = false;
-    let toastInstance = null;
+    let toastTimer = null;
+    let seqId = 0;
 
     function esc(str) {
       return String(str ?? '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
+        .replace(/"/g, '&quot;');
     }
 
-    function showToast(msg, variant = 'success') {
-      const el = document.getElementById('appToast');
-      const icon = document.getElementById('toastIcon');
-      document.getElementById('toastBody').textContent = msg;
-      icon.className = variant === 'error'
-        ? 'bi bi-exclamation-triangle-fill text-danger me-2'
-        : 'bi bi-check-circle-fill text-success me-2';
-      if (window.bootstrap && bootstrap.Toast) {
-        toastInstance = toastInstance || new bootstrap.Toast(el, { delay: 2200 });
-        toastInstance.show();
+    function formatTime(ts) {
+      const d = ts ? new Date(ts) : new Date();
+      return d.toTimeString().slice(0, 8);
+    }
+
+    function runAnim(target, keyframes, options) {
+      if (window.Motion && typeof window.Motion.animate === 'function') {
+        try {
+          window.Motion.animate(target, keyframes, {
+            duration: (options.duration || 320) / 1000,
+            delay: (options.delay || 0) / 1000,
+            easing: EASE
+          });
+          return;
+        } catch {}
       }
+      const els = typeof target === 'string' ? document.querySelectorAll(target) : (target.length !== undefined ? target : [target]);
+      els.forEach((el) => {
+        if (!el || !el.animate) return;
+        const frames = [];
+        const keys = Object.keys(keyframes);
+        const steps = Array.isArray(keyframes[keys[0]]) ? keyframes[keys[0]].length : 1;
+        for (let i = 0; i < steps; i++) {
+          const frame = {};
+          keys.forEach((k) => {
+            const v = Array.isArray(keyframes[k]) ? keyframes[k][i] : keyframes[k];
+            if (k === 'y') frame.transform = `translateY(${v}px)`;
+            else frame[k] = v;
+          });
+          frames.push(frame);
+        }
+        el.animate(frames, {
+          duration: options.duration || 320,
+          delay: options.delay || 0,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'both'
+        });
+      });
+    }
+
+    function showToast(msg, isError = false) {
+      const pill = document.getElementById('toastPill');
+      document.getElementById('toastText').textContent = msg;
+      document.getElementById('toastDot').className = 'dot ' + (isError ? 'offline' : 'online');
+      pill.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => pill.classList.remove('show'), 2200);
+    }
+
+    function setSseState(mode, label) {
+      document.getElementById('sseDot').className = 'dot ' + mode;
+      document.getElementById('sseText').textContent = label;
     }
 
     function markDirty() {
       formDirty = true;
-      document.getElementById('dirtyBadge').classList.remove('d-none');
-    }
-
-    function setSseState(mode, label) {
-      const dot = document.getElementById('sseDot');
-      const badge = document.getElementById('sseBadge');
-      dot.className = 'status-dot ' + mode;
-      badge.className = 'badge rounded-pill d-inline-flex align-items-center gap-2 px-3 py-2 fw-medium ' +
-        (mode === 'online' ? 'badge-soft-success' : mode === 'offline' ? 'badge-soft-danger' : 'badge-soft-warning');
-      document.getElementById('sseText').textContent = label;
+      document.getElementById('dirtyNote').classList.add('visible');
     }
 
     function syncForm(cfg) {
@@ -604,55 +1361,107 @@
       document.getElementById('chkShell').checked = !!cfg.allow_shell;
       formDirty = false;
       formInitialized = true;
-      document.getElementById('dirtyBadge').classList.add('d-none');
+      document.getElementById('dirtyNote').classList.remove('visible');
+    }
+
+    function getConnectData() {
+      const mcp = state.mcp_url || 'http://127.0.0.1:PORT/mcp';
+      const sse = state.sse_url || 'http://127.0.0.1:PORT/sse';
+      if (connectTab === 'mcp') {
+        return { text: mcp, hint: 'Streamable HTTP endpoint for MCP clients', label: 'MCP URL copied' };
+      }
+      if (connectTab === 'sse') {
+        return { text: sse, hint: 'Legacy Server-Sent Events transport URL', label: 'SSE URL copied' };
+      }
+      return {
+        text: JSON.stringify({ mcpServers: { 'cheat-engine': { url: mcp } } }, null, 2),
+        hint: 'Paste into Claude Desktop or Cursor config',
+        label: 'JSON snippet copied'
+      };
+    }
+
+    function renderConnectSnippet() {
+      const data = getConnectData();
+      document.getElementById('connectSnippet').textContent = data.text;
+      document.getElementById('connectHint').textContent = data.hint;
+    }
+
+    function selectConnectTab(tab, btn) {
+      connectTab = tab;
+      btn.parentElement.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      renderConnectSnippet();
+    }
+
+    async function copyWithIcon(text, toastLabel, btn) {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(toastLabel);
+        if (btn) {
+          const prev = btn.innerHTML;
+          const isSmall = btn.classList.contains('btn-sm');
+          btn.innerHTML = isSmall ? '<i data-lucide="check"></i><span>Copied</span>' : '<i data-lucide="check"></i>';
+          if (window.lucide) lucide.createIcons({ root: btn });
+          setTimeout(() => {
+            btn.innerHTML = prev;
+            if (window.lucide) lucide.createIcons({ root: btn });
+          }, 1400);
+        }
+      } catch {
+        showToast('Clipboard write failed', true);
+      }
+    }
+
+    function copyActiveSnippet(btn) {
+      const data = getConnectData();
+      copyWithIcon(data.text, data.label, btn);
     }
 
     async function loadStatus(forceFormSync = false) {
       try {
         const r = await fetch('/ui/api/status');
         if (!r.ok) {
-          document.getElementById('status').innerHTML = '<span class="status-dot offline"></span><span class="text-danger">Unauthorized</span>';
+          document.getElementById('serverDot').className = 'dot offline';
+          document.getElementById('status').textContent = 'Unauthorized';
           return;
         }
         state = await r.json();
         document.getElementById('ver').textContent = 'v' + state.version;
-        document.getElementById('status').innerHTML = state.running
-          ? '<span class="status-dot online"></span><span style="color:var(--accent-emerald)">Running</span>'
-          : '<span class="status-dot offline"></span><span style="color:var(--accent-rose)">Stopped</span>';
-        document.getElementById('portMeta').textContent = 'Listening on 127.0.0.1:' + state.port;
+
+        document.getElementById('serverDot').className = 'dot ' + (state.running ? 'online' : 'offline');
+        document.getElementById('status').textContent = state.running ? 'Running' : 'Stopped';
+        document.getElementById('portMeta').textContent = '127.0.0.1:' + state.port;
 
         const pidEl = document.getElementById('pid');
         const archEl = document.getElementById('archBadge');
         if (state.attached_pid) {
-          pidEl.textContent = '#' + state.attached_pid;
+          pidEl.textContent = String(state.attached_pid);
           archEl.textContent = state.is_64bit ? 'x64' : 'x86';
-          archEl.classList.remove('d-none');
+          archEl.style.display = 'inline-flex';
           document.getElementById('pidMeta').textContent = 'Active Cheat Engine handle';
         } else {
           pidEl.textContent = 'None';
-          archEl.classList.add('d-none');
+          archEl.style.display = 'none';
           document.getElementById('pidMeta').textContent = 'No target process attached';
         }
+
+        document.getElementById('prof').textContent = state.config.profile;
+        document.getElementById('shellTag').style.display = state.config.allow_shell ? 'inline-flex' : 'none';
+        document.getElementById('toolsetMeta').textContent = 'toolset: ' + ((state.config.toolset && state.config.toolset.join(', ')) || 'all');
 
         const mcpEl = document.getElementById('mcpUrl');
         mcpEl.textContent = state.mcp_url;
         mcpEl.title = state.mcp_url;
 
-        const profText = state.config.profile + (state.config.allow_shell ? ' +shell' : '');
-        document.getElementById('prof').textContent = profText;
-        document.getElementById('toolsetMeta').textContent = 'Toolset: ' + ((state.config.toolset && state.config.toolset.join(', ')) || 'all');
-
-        document.getElementById('jsonPreview').textContent = JSON.stringify(
-          { mcpServers: { 'cheat-engine': { url: state.mcp_url } } },
-          null,
-          2
-        );
+        renderConnectSnippet();
 
         if (!formInitialized || (forceFormSync && !formDirty)) {
           syncForm(state.config);
         }
       } catch {
-        document.getElementById('status').innerHTML = '<span class="status-dot offline"></span><span class="text-danger">Offline</span>';
+        document.getElementById('serverDot').className = 'dot offline';
+        document.getElementById('status').textContent = 'Offline';
       }
     }
 
@@ -673,114 +1482,255 @@
         if (r.ok) {
           formDirty = false;
           await loadStatus(true);
-          showToast('Settings saved and broadcast to MCP clients');
+          showToast('Settings saved');
         } else {
-          showToast('Failed to save settings', 'error');
+          showToast('Failed to save settings', true);
         }
       } finally {
         btn.disabled = false;
       }
     }
 
+    function normalizeLog(ev) {
+      return {
+        _id: ++seqId,
+        ok: !!ev.ok,
+        tool: ev.tool || 'unknown',
+        duration_ms: Number(ev.duration_ms || 0),
+        error_code: ev.error_code || '',
+        message: ev.message || '',
+        time: ev.time || formatTime(ev.timestamp_ms || ev.ts)
+      };
+    }
+
+    function appendLog(ev, animateNew = true) {
+      const item = normalizeLog(ev);
+      logItems.unshift(item);
+      if (logItems.length > 500) logItems.length = 500;
+      renderChart(animateNew);
+      renderLogs(animateNew ? item._id : null);
+    }
+
     function setLogFilter(filter, btn) {
       logFilter = filter;
-      document.querySelectorAll('.filter-pills .btn').forEach(b => b.classList.remove('active'));
-      if (btn) btn.classList.add('active');
+      btn.parentElement.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      selectedIdx = -1;
+      closeInspector();
       renderLogs();
     }
 
     function clearLogs() {
       logItems = [];
+      selectedIdx = -1;
+      closeInspector();
+      renderChart();
       renderLogs();
     }
 
-    function appendLog(ev) {
-      logItems.unshift(ev);
-      if (logItems.length > 500) logItems.length = 500;
-      renderLogs();
+    function closeInspector() {
+      selectedIdx = -1;
+      document.getElementById('logInspector').classList.remove('open');
+      document.querySelectorAll('.log-row.selected').forEach(r => r.classList.remove('selected'));
     }
 
-    function renderLogs() {
+    function selectLogRow(id) {
+      const item = logItems.find(x => x._id === id);
+      if (!item) return;
+      if (selectedIdx === id) {
+        closeInspector();
+        return;
+      }
+      selectedIdx = id;
+      document.querySelectorAll('.log-row').forEach(r => {
+        r.classList.toggle('selected', Number(r.dataset.id) === id);
+      });
+      const detail = item.error_code
+        ? `${item.error_code}${item.message ? ': ' + item.message : ''}`
+        : (item.message || 'Completed with no error');
+      document.getElementById('logInspectorText').textContent =
+        `[${item.time}] ${item.tool} (${item.duration_ms} ms) — ${detail}`;
+      document.getElementById('logInspector').classList.add('open');
+    }
+
+    function renderChart(animateLatest = false) {
+      const plot = document.getElementById('chartPlot');
+      const svg = document.getElementById('latencySvg');
+      const empty = document.getElementById('chartEmpty');
+      const w = Math.max(240, Math.round(plot.clientWidth || 560));
+      const h = Math.max(120, Math.round(plot.clientHeight || 168));
+      svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+
+      const sample = logItems.slice(0, 48).reverse();
+      const topPad = 4;
+      const bottomPad = 4;
+      const plotH = h - topPad - bottomPad;
+
+      if (!sample.length) {
+        document.getElementById('metricAvg').textContent = '—';
+        document.getElementById('metricP95').textContent = '—';
+        document.getElementById('metricErr').textContent = '0%';
+        document.getElementById('axisMax').textContent = '20ms';
+        document.getElementById('axisMid').textContent = '10ms';
+        empty.style.display = 'flex';
+        svg.innerHTML = `
+          <line class="chart-grid-line" x1="0" y1="${topPad}" x2="${w}" y2="${topPad}"></line>
+          <line class="chart-grid-line" x1="0" y1="${topPad + plotH / 2}" x2="${w}" y2="${topPad + plotH / 2}"></line>
+          <line class="chart-grid-line" x1="0" y1="${topPad + plotH}" x2="${w}" y2="${topPad + plotH}"></line>
+        `;
+        return;
+      }
+
+      empty.style.display = 'none';
+      const durations = sample.map(x => x.duration_ms);
+      const sorted = [...durations].sort((a, b) => a - b);
+      const avg = Math.round(durations.reduce((a, b) => a + b, 0) / durations.length);
+      const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+      const errCount = sample.filter(x => !x.ok).length;
+      const errPct = Math.round((errCount / sample.length) * 100);
+
+      document.getElementById('metricAvg').textContent = avg + 'ms';
+      document.getElementById('metricP95').textContent = p95 + 'ms';
+      document.getElementById('metricErr').textContent = errPct + '%';
+
+      const maxMs = Math.max(10, ...durations);
+      const ceilMs = maxMs <= 20 ? 20 : maxMs <= 100 ? Math.ceil(maxMs / 20) * 20 : Math.ceil(maxMs / 100) * 100;
+      const midMs = Math.round(ceilMs / 2);
+      document.getElementById('axisMax').textContent = ceilMs + 'ms';
+      document.getElementById('axisMid').textContent = midMs + 'ms';
+
+      const slots = 48;
+      const step = w / slots;
+      const barW = Math.max(3, Math.floor(step - 4));
+      const startSlot = slots - sample.length;
+
+      let out = `
+        <line class="chart-grid-line" x1="0" y1="${topPad}" x2="${w}" y2="${topPad}"></line>
+        <line class="chart-grid-line" x1="0" y1="${topPad + plotH / 2}" x2="${w}" y2="${topPad + plotH / 2}"></line>
+        <line class="chart-grid-line" x1="0" y1="${topPad + plotH}" x2="${w}" y2="${topPad + plotH}"></line>
+      `;
+
+      sample.forEach((ev, idx) => {
+        const x = (startSlot + idx) * step + Math.max(1, (step - barW) / 2);
+        const ratio = Math.min(1, ev.duration_ms / ceilMs);
+        const barH = Math.max(4, Math.round(ratio * plotH));
+        const y = topPad + plotH - barH;
+        const fill = ev.ok ? '#4cc38a' : '#e5484d';
+        const op = idx === sample.length - 1 ? '0.95' : '0.68';
+        out += `<rect class="chart-bar" x="${x.toFixed(1)}" y="${y}" width="${barW}" height="${barH}" rx="2" fill="${fill}" opacity="${op}" data-idx="${idx}"></rect>`;
+      });
+
+      svg.innerHTML = out;
+
+      if (animateLatest) {
+        const latest = svg.querySelector(`.chart-bar[data-idx="${sample.length - 1}"]`);
+        if (latest && latest.animate) {
+          latest.animate(
+            [{ transform: 'scaleY(0)', opacity: 0 }, { transform: 'scaleY(1)', opacity: 0.95 }],
+            { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+          );
+        }
+      }
+
+      const tooltip = document.getElementById('chartTooltip');
+      svg.querySelectorAll('.chart-bar').forEach((rect) => {
+        rect.addEventListener('mouseenter', () => {
+          const item = sample[Number(rect.dataset.idx)];
+          if (!item) return;
+          document.getElementById('ttDot').className = 'dot ' + (item.ok ? 'online' : 'offline');
+          document.getElementById('ttTool').textContent = item.tool;
+          document.getElementById('ttMs').textContent = item.duration_ms + 'ms';
+          tooltip.classList.add('visible');
+        });
+        rect.addEventListener('mouseleave', () => {
+          tooltip.classList.remove('visible');
+        });
+      });
+    }
+
+    function renderLogs(animateId = null) {
       const el = document.getElementById('logs');
       const query = (document.getElementById('logSearch').value || '').trim().toLowerCase();
       const filtered = logItems.filter(ev => {
         if (logFilter === 'ok' && !ev.ok) return false;
         if (logFilter === 'err' && ev.ok) return false;
-        if (query && !(ev.tool || '').toLowerCase().includes(query)) return false;
+        if (query && !ev.tool.toLowerCase().includes(query)) return false;
         return true;
       });
 
-      document.getElementById('logCount').textContent = logItems.length + (logItems.length === 1 ? ' event' : ' events');
+      document.getElementById('logCount').textContent =
+        logItems.length + (logItems.length === 1 ? ' call' : ' calls');
 
       if (!filtered.length) {
-        el.innerHTML = `<div class="h-100 d-flex flex-column justify-content-center align-items-center text-center p-4" style="color:var(--text-muted)">
-          <i class="bi bi-inbox fs-3 mb-2 opacity-50"></i>
-          <div class="small fw-medium">${logItems.length ? 'No matching log entries' : 'Waiting for MCP tool calls...'}</div>
-          <div style="font-size:0.75rem">${logItems.length ? 'Try adjusting the search or status filter.' : 'Incoming AI requests will stream here in real time.'}</div>
+        el.innerHTML = `<div class="log-empty">
+          <div class="log-empty-title">${logItems.length ? 'No matching requests' : 'Waiting for MCP tool calls'}</div>
+          <div class="log-empty-sub">${logItems.length ? 'Adjust the tool filter or status tab' : 'Incoming requests stream here in real time'}</div>
         </div>`;
         return;
       }
 
       el.innerHTML = filtered.map(ev => {
-        const badge = ev.ok
-          ? '<span class="badge badge-soft-success rounded-pill">OK</span>'
-          : '<span class="badge badge-soft-danger rounded-pill">ERR</span>';
-        const detail = ev.error_code
-          ? `${esc(ev.error_code)}${ev.message ? ': ' + esc(ev.message) : ''}`
-          : '<span style="color:var(--text-muted)">Completed</span>';
-        return `<div class="log-row">
-          <div>${badge}</div>
-          <div class="log-tool" title="${esc(ev.tool)}">${esc(ev.tool)}</div>
-          <div class="log-ms">${Number(ev.duration_ms || 0)}ms</div>
-          <div class="log-msg" title="${esc(ev.message || ev.error_code || '')}">${detail}</div>
+        const cls = ev.ok ? 'ok' : 'err';
+        const dotCls = ev.ok ? 'online' : 'offline';
+        const detailText = ev.error_code
+          ? `${ev.error_code}${ev.message ? ': ' + ev.message : ''}`
+          : (ev.message || '—');
+        const sel = ev._id === selectedIdx ? ' selected' : '';
+        return `<div class="log-row${sel}" data-id="${ev._id}" tabindex="0" onclick="selectLogRow(${ev._id})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectLogRow(${ev._id})}">
+          <span class="status-cell ${cls}"><span class="dot ${dotCls}"></span>${ev.ok ? 'OK' : 'ERR'}</span>
+          <span class="log-tool" title="${esc(ev.tool)}">${esc(ev.tool)}</span>
+          <span class="log-ms right">${ev.duration_ms}ms</span>
+          <span class="log-detail col-detail ${ev.ok ? '' : 'has-err'}" title="${esc(detailText)}">${esc(detailText)}</span>
+          <span class="log-time col-time right">${esc(ev.time)}</span>
         </div>`;
       }).join('');
-    }
 
-    async function copyText(text, label = 'Copied to clipboard') {
-      if (!text) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        showToast(label);
-      } catch {
-        showToast('Clipboard write failed', 'error');
+      if (animateId !== null) {
+        const fresh = el.querySelector(`.log-row[data-id="${animateId}"]`);
+        if (fresh) {
+          runAnim(fresh, { opacity: [0, 1], y: [-6, 0] }, { duration: 220 });
+        }
       }
-    }
-
-    function copyClientConfig(kind) {
-      if (kind === 'sse') return copyText(state.sse_url, 'Legacy SSE URL copied');
-      const json = JSON.stringify({ mcpServers: { 'cheat-engine': { url: state.mcp_url } } }, null, 2);
-      copyText(json, 'Claude / Cursor JSON copied');
     }
 
     async function init() {
-      if (window.location.search.includes('token=')) {
-        window.history.replaceState(null, '', '/ui');
+      if (window.lucide) lucide.createIcons();
+
+      const reveals = document.querySelectorAll('[data-reveal]');
+      reveals.forEach((node, idx) => {
+        runAnim(node, { opacity: [0, 1], y: [8, 0] }, { duration: 360, delay: idx * 50 });
+      });
+
+      if (window.ResizeObserver) {
+        new ResizeObserver(() => renderChart(false)).observe(document.getElementById('chartPlot'));
       }
+      renderChart(false);
       await loadStatus(true);
+
       try {
         const lr = await fetch('/ui/api/logs');
         if (lr.ok) {
           const initial = await lr.json();
-          initial.forEach(ev => logItems.unshift(ev));
+          initial.forEach(ev => logItems.unshift(normalizeLog(ev)));
+          renderChart();
           renderLogs();
         }
       } catch {}
 
       const es = new EventSource('/ui/events');
-      es.onopen = () => setSseState('online', 'Live Stream');
+      es.onopen = () => setSseState('online', 'Live');
       es.onerror = () => setSseState('offline', 'Reconnecting');
       es.onmessage = (m) => {
         try {
           const d = JSON.parse(m.data);
-          if (d.type === 'tool_call') appendLog(d);
+          if (d.type === 'tool_call') appendLog(d, true);
           else if (d.type === 'config_updated') loadStatus(true);
         } catch {}
       };
       setInterval(() => loadStatus(false), 3000);
     }
 
-    init();
+    window.addEventListener('DOMContentLoaded', init);
   </script>
 </body>
 </html>
