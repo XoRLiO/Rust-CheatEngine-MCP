@@ -1,6 +1,7 @@
 pub mod ce_sdk;
 pub mod config;
 pub mod error;
+pub mod lua_bridge;
 
 use ce_sdk::{CESDK_VERSION, CeExportedFunctions, PluginVersion};
 use std::ffi::{c_char, c_int};
