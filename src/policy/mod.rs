@@ -154,6 +154,9 @@ mod tests {
     fn test_policy_tiers_and_presets() {
         let mut cfg = Config::default();
         assert!(PolicyEngine::check("read_memory", Tier::Readonly, &cfg).is_ok());
+        assert!(PolicyEngine::check("run_command", Tier::Shell, &cfg).is_ok());
+
+        cfg.allow_shell = false;
         assert!(PolicyEngine::check("run_command", Tier::Shell, &cfg).is_err());
 
         cfg.allow_shell = true;

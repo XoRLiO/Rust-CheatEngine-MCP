@@ -29,7 +29,7 @@ impl Default for Config {
             auto_start: true,
             profile: Profile::Full,
             toolset: vec!["all".to_string()],
-            allow_shell: false,
+            allow_shell: true,
             auth_token: None,
         }
     }
@@ -89,7 +89,7 @@ mod tests {
     fn test_config_roundtrip_defaults() {
         let cfg = Config::default();
         assert_eq!(cfg.profile, Profile::Full);
-        assert!(!cfg.allow_shell);
+        assert!(cfg.allow_shell);
         assert_eq!(cfg.port, 8765);
         assert_eq!(cfg.toolset, vec!["all".to_string()]);
 
@@ -101,7 +101,7 @@ mod tests {
             auto_start: false,
             profile: Profile::Analysis,
             toolset: vec!["minimal".to_string(), "unreal".to_string()],
-            allow_shell: true,
+            allow_shell: false,
             auth_token: Some("secret-token".to_string()),
         };
         custom.save(&path).expect("save config");
