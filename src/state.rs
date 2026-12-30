@@ -5,7 +5,7 @@ use crate::journal::PatchJournal;
 use crate::kb::GameKbStore;
 use crate::lua_bridge::LuaExecutor;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -41,6 +41,18 @@ pub enum UiEvent {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemorySnapshot {
+    pub id: String,
+    pub pid: Option<u32>,
+    pub address: u64,
+    pub size: usize,
+    pub label: Option<String>,
+    pub created_ms: u64,
+    #[serde(skip)]
+    pub data: Vec<u8>,
+}
+
 pub struct AppState {
     pub config: RwLock<Config>,
     pub config_path: PathBuf,
@@ -50,6 +62,7 @@ pub struct AppState {
     pub jobs: Arc<JobManager>,
     pub journal: Arc<PatchJournal>,
     pub kb: Arc<GameKbStore>,
+    pub snapshots: Mutex<BTreeMap<String, MemorySnapshot>>,
     pub session_token: String,
     pub ui_events: broadcast::Sender<UiEvent>,
     pub mcp_notifications: broadcast::Sender<String>,
@@ -89,6 +102,7 @@ impl AppState {
             jobs: JobManager::new(),
             journal: PatchJournal::load_or_create(journal_path),
             kb: GameKbStore::new(games_dir),
+            snapshots: Mutex::new(BTreeMap::new()),
             session_token,
             ui_events,
             mcp_notifications,

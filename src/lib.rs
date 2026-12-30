@@ -8,6 +8,7 @@ pub mod lua_bridge;
 pub mod mcp;
 pub mod policy;
 pub mod state;
+pub mod tools;
 pub mod web_ui;
 
 use ce_sdk::memory_backend::CeMemoryBackend;
