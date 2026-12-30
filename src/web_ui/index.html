@@ -1,176 +1,781 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-bs-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Rust-CheatEngine-MCP Dashboard</title>
+  <title>Rust-CheatEngine-MCP — Control Plane</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
   <style>
     :root {
-      --bg: #0d1117;
-      --panel: #161b22;
-      --border: #2a313c;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --accent: #3fb950;
-      --danger: #f85149;
-      --link: #58a6ff;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --bs-body-font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --bs-font-monospace: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --bg-canvas: #080a0f;
+      --bg-surface: #0f131b;
+      --bg-elevated: #141925;
+      --bg-subtle: #0b0e14;
+      --border-hairline: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent-emerald: #10b981;
+      --accent-blue: #3b82f6;
+      --accent-amber: #f59e0b;
+      --accent-rose: #f43f5e;
     }
-    * { box-sizing: border-box; }
+
     body {
-      margin: 0; padding: 24px;
-      background: var(--bg); color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg-canvas);
+      background-image:
+        radial-gradient(ellipse 80% 50% at 50% -15%, rgba(59, 130, 246, 0.12), transparent 65%),
+        radial-gradient(ellipse 50% 40% at 85% 0%, rgba(16, 185, 129, 0.07), transparent 60%);
+      background-attachment: fixed;
+      color: var(--text-primary);
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
     }
-    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; border-bottom: 1px solid var(--border); padding-bottom: 14px; }
-    header h1 { margin: 0; font-size: 20px; }
-    header a { color: var(--link); text-decoration: none; font-size: 13px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 20px; }
-    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
-    .card h3 { margin: 0 0 8px 0; font-size: 12px; text-transform: uppercase; color: var(--muted); letter-spacing: .04em; }
-    .val { font-family: var(--mono); font-size: 16px; }
-    .ok { color: var(--accent); }
-    .err { color: var(--danger); }
-    button {
-      background: #21262d; color: var(--text); border: 1px solid var(--border);
-      border-radius: 6px; padding: 7px 12px; cursor: pointer; font-size: 13px; margin-right: 6px;
+
+    .topbar {
+      background: rgba(15, 19, 27, 0.78);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-hairline);
     }
-    button:hover { background: #30363d; }
-    button.primary { background: #238636; border-color: #2ea043; }
-    select, input[type="text"], input[type="number"] {
-      background: #0d1117; color: var(--text); border: 1px solid var(--border);
-      border-radius: 6px; padding: 6px 10px; font-size: 13px;
+
+    .brand-mark {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, rgba(59, 130, 246, 0.22), rgba(16, 185, 129, 0.18));
+      border: 1px solid rgba(59, 130, 246, 0.35);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #93c5fd;
+      font-size: 1.05rem;
+      box-shadow: 0 0 24px rgba(59, 130, 246, 0.14);
     }
-    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 10px 0; }
-    #logs {
-      font-family: var(--mono); font-size: 12px; max-height: 320px; overflow-y: auto;
-      background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 10px;
+
+    .surface-card {
+      background: linear-gradient(180deg, rgba(20, 25, 37, 0.85), rgba(15, 19, 27, 0.95));
+      border: 1px solid var(--border-hairline);
+      border-radius: 14px;
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      transition: border-color 0.2s ease, transform 0.2s ease;
     }
-    .log-line { padding: 3px 0; border-bottom: 1px solid #1f242c; display: flex; gap: 12px; }
-    .log-tool { color: var(--link); min-width: 180px; }
-    .log-ms { color: var(--muted); min-width: 60px; }
+
+    .surface-card.kpi-card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+    }
+
+    .kpi-label {
+      font-size: 0.72rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+    }
+
+    .kpi-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-hairline);
+      color: var(--text-secondary);
+      font-size: 0.95rem;
+    }
+
+    .kpi-value {
+      font-family: var(--bs-font-monospace);
+      font-size: 1.25rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+
+    .kpi-value-sm {
+      font-family: var(--bs-font-monospace);
+      font-size: 0.88rem;
+      font-weight: 500;
+      word-break: break-all;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .status-dot.online {
+      background: var(--accent-emerald);
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2), 0 0 12px rgba(16, 185, 129, 0.65);
+    }
+
+    .status-dot.offline {
+      background: var(--accent-rose);
+      box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.2);
+    }
+
+    .status-dot.pending {
+      background: var(--accent-amber);
+      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
+    }
+
+    .section-title {
+      font-size: 0.8rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-secondary);
+    }
+
+    .btn-glass {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-hairline);
+      color: var(--text-primary);
+      font-weight: 500;
+      font-size: 0.85rem;
+      padding: 0.5rem 0.9rem;
+      border-radius: 9px;
+      transition: all 0.16s ease;
+    }
+
+    .btn-glass:hover {
+      background: rgba(255, 255, 255, 0.09);
+      border-color: var(--border-strong);
+      color: #fff;
+    }
+
+    .btn-accent {
+      background: linear-gradient(135deg, #2563eb, #1d4ed8);
+      border: 1px solid rgba(96, 165, 250, 0.4);
+      color: #fff;
+      font-weight: 600;
+      font-size: 0.85rem;
+      padding: 0.52rem 1.15rem;
+      border-radius: 9px;
+      box-shadow: 0 4px 16px rgba(37, 99, 235, 0.3);
+      transition: all 0.16s ease;
+    }
+
+    .btn-accent:hover {
+      background: linear-gradient(135deg, #3b82f6, #2563eb);
+      color: #fff;
+      transform: translateY(-1px);
+      box-shadow: 0 6px 20px rgba(37, 99, 235, 0.4);
+    }
+
+    .form-select, .form-control {
+      background-color: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
+      color: var(--text-primary);
+      border-radius: 9px;
+      font-size: 0.875rem;
+    }
+
+    .form-select:focus, .form-control:focus {
+      background-color: var(--bg-subtle);
+      border-color: rgba(59, 130, 246, 0.65);
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+      color: var(--text-primary);
+    }
+
+    .form-check-input:checked {
+      background-color: var(--accent-amber);
+      border-color: var(--accent-amber);
+    }
+
+    .badge-soft-success {
+      background: rgba(16, 185, 129, 0.13);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.25);
+    }
+
+    .badge-soft-danger {
+      background: rgba(244, 63, 94, 0.13);
+      color: #fb7185;
+      border: 1px solid rgba(244, 63, 94, 0.25);
+    }
+
+    .badge-soft-primary {
+      background: rgba(59, 130, 246, 0.13);
+      color: #60a5fa;
+      border: 1px solid rgba(59, 130, 246, 0.25);
+    }
+
+    .badge-soft-warning {
+      background: rgba(245, 158, 11, 0.13);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.25);
+    }
+
+    .badge-soft-neutral {
+      background: rgba(148, 163, 184, 0.1);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-hairline);
+    }
+
+    .log-terminal {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
+      border-radius: 11px;
+      height: 360px;
+      overflow-y: auto;
+      font-family: var(--bs-font-monospace);
+      font-size: 0.8rem;
+    }
+
+    .log-row {
+      display: grid;
+      grid-template-columns: 62px minmax(170px, 240px) 78px 1fr;
+      gap: 12px;
+      align-items: center;
+      padding: 9px 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+      transition: background-color 0.12s ease;
+    }
+
+    .log-row:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    .log-row:last-child {
+      border-bottom: none;
+    }
+
+    .log-tool {
+      color: #93c5fd;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .log-ms {
+      color: var(--text-muted);
+      text-align: right;
+    }
+
+    .log-msg {
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .config-preview {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
+      border-radius: 10px;
+      font-family: var(--bs-font-monospace);
+      font-size: 0.78rem;
+      color: #cbd5e1;
+      padding: 12px 14px;
+      margin: 0;
+      overflow-x: auto;
+    }
+
+    .filter-pills .btn {
+      font-size: 0.76rem;
+      padding: 0.28rem 0.65rem;
+      border-radius: 7px;
+      border: 1px solid var(--border-hairline);
+      color: var(--text-secondary);
+      background: transparent;
+    }
+
+    .filter-pills .btn.active {
+      background: rgba(59, 130, 246, 0.16);
+      border-color: rgba(59, 130, 246, 0.4);
+      color: #93c5fd;
+    }
+
+    .log-terminal::-webkit-scrollbar { width: 8px; }
+    .log-terminal::-webkit-scrollbar-track { background: transparent; }
+    .log-terminal::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.2);
+      border-radius: 999px;
+    }
+    .log-terminal::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.35);
+    }
+
+    .toast-custom {
+      background: rgba(20, 25, 37, 0.96);
+      border: 1px solid var(--border-strong);
+      backdrop-filter: blur(12px);
+      border-radius: 11px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+
+    @media (max-width: 767.98px) {
+      .log-row {
+        grid-template-columns: 56px 1fr 64px;
+      }
+      .log-msg {
+        grid-column: 1 / -1;
+      }
+    }
   </style>
 </head>
 <body>
-  <header>
-    <h1>Rust-CheatEngine-MCP <span id="ver" style="color:var(--muted);font-size:13px"></span></h1>
-    <div>
-      <a href="https://xorlio.net" target="_blank" rel="noopener">XoRLiO &middot; xorlio.net</a>
-    </div>
-  </header>
+  <nav class="topbar sticky-top py-3">
+    <div class="container-xl d-flex flex-wrap justify-content-between align-items-center gap-3">
+      <div class="d-flex align-items-center gap-3">
+        <div class="brand-mark"><i class="bi bi-cpu"></i></div>
+        <div>
+          <div class="d-flex align-items-center gap-2">
+            <span class="fw-semibold fs-6 tracking-tight">Rust-CheatEngine-MCP</span>
+            <span id="ver" class="badge rounded-pill badge-soft-neutral font-monospace fw-medium">v—</span>
+          </div>
+          <div class="small" style="color:var(--text-muted);font-size:0.76rem">Local Model Context Protocol Bridge</div>
+        </div>
+      </div>
 
-  <div class="grid">
-    <div class="card"><h3>Server Status</h3><div id="status" class="val">Loading...</div></div>
-    <div class="card"><h3>Attached PID</h3><div id="pid" class="val">—</div></div>
-    <div class="card"><h3>MCP Endpoint</h3><div id="mcpUrl" class="val" style="font-size:13px">—</div></div>
-    <div class="card"><h3>Security Profile</h3><div id="prof" class="val">—</div></div>
+      <div class="d-flex align-items-center gap-3">
+        <span id="sseBadge" class="badge rounded-pill badge-soft-neutral d-inline-flex align-items-center gap-2 px-3 py-2 fw-medium">
+          <span class="status-dot pending" id="sseDot"></span>
+          <span id="sseText">Connecting</span>
+        </span>
+        <a href="https://xorlio.net" target="_blank" rel="noopener" class="text-decoration-none d-inline-flex align-items-center gap-1 small fw-medium" style="color:var(--text-secondary)">
+          <span>XoRLiO</span>
+          <span style="color:var(--text-muted)">&middot;</span>
+          <span class="text-primary">xorlio.net</span>
+          <i class="bi bi-box-arrow-up-right ms-1" style="font-size:0.72rem;color:var(--text-muted)"></i>
+        </a>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container-xl py-4">
+    <!-- KPI Row -->
+    <div class="row g-3 mb-4">
+      <div class="col-12 col-sm-6 col-xl-3">
+        <div class="surface-card kpi-card p-3 h-100">
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <span class="kpi-label">Server Status</span>
+            <span class="kpi-icon"><i class="bi bi-activity"></i></span>
+          </div>
+          <div id="status" class="kpi-value d-flex align-items-center gap-2">
+            <span class="status-dot pending"></span><span>Loading...</span>
+          </div>
+          <div id="portMeta" class="small mt-2 font-monospace" style="color:var(--text-muted);font-size:0.75rem">Port —</div>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-xl-3">
+        <div class="surface-card kpi-card p-3 h-100">
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <span class="kpi-label">Attached Process</span>
+            <span class="kpi-icon"><i class="bi bi-crosshair"></i></span>
+          </div>
+          <div class="d-flex align-items-center gap-2">
+            <div id="pid" class="kpi-value">—</div>
+            <span id="archBadge" class="badge rounded-pill badge-soft-neutral font-monospace d-none">x64</span>
+          </div>
+          <div id="pidMeta" class="small mt-2" style="color:var(--text-muted);font-size:0.75rem">Target memory context</div>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-xl-3">
+        <div class="surface-card kpi-card p-3 h-100">
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <span class="kpi-label">MCP Endpoint</span>
+            <span class="kpi-icon"><i class="bi bi-plug"></i></span>
+          </div>
+          <div id="mcpUrl" class="kpi-value-sm text-truncate" title="">—</div>
+          <div class="small mt-2" style="color:var(--text-muted);font-size:0.75rem">Streamable HTTP transport</div>
+        </div>
+      </div>
+
+      <div class="col-12 col-sm-6 col-xl-3">
+        <div class="surface-card kpi-card p-3 h-100">
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <span class="kpi-label">Security Profile</span>
+            <span class="kpi-icon"><i class="bi bi-shield-lock"></i></span>
+          </div>
+          <div id="prof" class="kpi-value text-capitalize">—</div>
+          <div id="toolsetMeta" class="small mt-2 font-monospace" style="color:var(--text-muted);font-size:0.75rem">Toolset: —</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Middle Row: Quick Connect + Settings -->
+    <div class="row g-3 mb-4">
+      <div class="col-12 col-lg-5">
+        <div class="surface-card p-4 h-100 d-flex flex-column justify-content-between">
+          <div>
+            <div class="d-flex justify-content-between align-items-center mb-3">
+              <div class="d-flex align-items-center gap-2">
+                <i class="bi bi-link-45deg text-primary"></i>
+                <span class="section-title">Quick Connect</span>
+              </div>
+              <span class="badge rounded-pill badge-soft-primary font-monospace">127.0.0.1</span>
+            </div>
+            <p class="small mb-3" style="color:var(--text-secondary)">
+              Copy a ready-to-use endpoint or JSON snippet for Claude Desktop, Cursor, or compatible MCP clients.
+            </p>
+            <div class="d-flex flex-wrap gap-2 mb-3">
+              <button type="button" class="btn btn-glass d-inline-flex align-items-center gap-2" onclick="copyText(state.mcp_url, 'MCP URL copied')">
+                <i class="bi bi-clipboard"></i><span>Copy MCP URL</span>
+              </button>
+              <button type="button" class="btn btn-glass d-inline-flex align-items-center gap-2" onclick="copyClientConfig('claude')">
+                <i class="bi bi-braces"></i><span>Claude / Cursor JSON</span>
+              </button>
+              <button type="button" class="btn btn-glass d-inline-flex align-items-center gap-2" onclick="copyClientConfig('sse')">
+                <i class="bi bi-broadcast"></i><span>Legacy SSE URL</span>
+              </button>
+            </div>
+          </div>
+          <pre id="jsonPreview" class="config-preview">{ "mcpServers": { "cheat-engine": { "url": "..." } } }</pre>
+        </div>
+      </div>
+
+      <div class="col-12 col-lg-7">
+        <div class="surface-card p-4 h-100 d-flex flex-column justify-content-between">
+          <div>
+            <div class="d-flex justify-content-between align-items-center mb-3">
+              <div class="d-flex align-items-center gap-2">
+                <i class="bi bi-sliders text-primary"></i>
+                <span class="section-title">Runtime Policy &amp; Toolset</span>
+              </div>
+              <span id="dirtyBadge" class="badge rounded-pill badge-soft-warning d-none">Unsaved changes</span>
+            </div>
+
+            <div class="row g-3">
+              <div class="col-12 col-md-6">
+                <label for="selProfile" class="form-label small fw-medium mb-1" style="color:var(--text-secondary)">Security Profile</label>
+                <select id="selProfile" class="form-select" onchange="markDirty()">
+                  <option value="readonly">readonly — Inspect memory &amp; symbols only</option>
+                  <option value="analysis">analysis — Disassembly, scans &amp; pointers</option>
+                  <option value="patch">patch — Memory writes &amp; code injection</option>
+                  <option value="full">full — Unrestricted debugger &amp; Lua bridge</option>
+                </select>
+              </div>
+              <div class="col-12 col-md-6">
+                <label for="selToolset" class="form-label small fw-medium mb-1" style="color:var(--text-secondary)">Active Toolset</label>
+                <select id="selToolset" class="form-select" onchange="markDirty()">
+                  <option value="all">all — Complete MCP tool catalog</option>
+                  <option value="minimal">minimal — Core read &amp; process tools</option>
+                  <option value="reverse">reverse — RE, disassembly &amp; structures</option>
+                  <option value="unity">unity — Unity / Mono inspection</option>
+                  <option value="unreal">unreal — Unreal Engine inspection</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="mt-3 p-3 rounded-3 d-flex justify-content-between align-items-center gap-3" style="background:rgba(245,158,11,0.05);border:1px solid rgba(245,158,11,0.16)">
+              <div>
+                <div class="small fw-semibold d-flex align-items-center gap-2">
+                  <i class="bi bi-terminal text-warning"></i>
+                  <span>Allow Shell Execution (<code class="text-warning">allow_shell</code>)</span>
+                </div>
+                <div class="small" style="color:var(--text-muted);font-size:0.76rem">
+                  Permits AI clients to invoke host command execution tools. Keep disabled unless required.
+                </div>
+              </div>
+              <div class="form-check form-switch m-0">
+                <input class="form-check-input" type="checkbox" role="switch" id="chkShell" style="width:2.6rem;height:1.35rem;cursor:pointer" onchange="markDirty()">
+              </div>
+            </div>
+          </div>
+
+          <div class="d-flex justify-content-between align-items-center pt-3 mt-3" style="border-top:1px solid var(--border-hairline)">
+            <span class="small" style="color:var(--text-muted)">Changes apply immediately and notify connected MCP clients.</span>
+            <button id="btnSave" type="button" class="btn btn-accent d-inline-flex align-items-center gap-2" onclick="saveConfig()">
+              <i class="bi bi-check2-circle"></i><span>Save Settings</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Live AI Request Log -->
+    <div class="surface-card p-4">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
+        <div class="d-flex align-items-center gap-3">
+          <div class="d-flex align-items-center gap-2">
+            <i class="bi bi-terminal-split text-primary"></i>
+            <span class="section-title">Live AI Request Log</span>
+          </div>
+          <span id="logCount" class="badge rounded-pill badge-soft-neutral font-monospace">0 events</span>
+        </div>
+
+        <div class="d-flex flex-wrap align-items-center gap-2">
+          <div class="input-group input-group-sm" style="width:220px">
+            <span class="input-group-text bg-transparent" style="border-color:var(--border-hairline);color:var(--text-muted)">
+              <i class="bi bi-search"></i>
+            </span>
+            <input id="logSearch" type="text" class="form-control" placeholder="Filter tool name..." oninput="renderLogs()">
+          </div>
+
+          <div class="btn-group filter-pills" role="group" aria-label="Log status filter">
+            <button type="button" class="btn active" data-filter="all" onclick="setLogFilter('all', this)">All</button>
+            <button type="button" class="btn" data-filter="ok" onclick="setLogFilter('ok', this)">OK</button>
+            <button type="button" class="btn" data-filter="err" onclick="setLogFilter('err', this)">Errors</button>
+          </div>
+
+          <button type="button" class="btn btn-glass btn-sm d-inline-flex align-items-center gap-1" onclick="clearLogs()">
+            <i class="bi bi-trash3"></i><span>Clear</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="logs" class="log-terminal">
+        <div class="h-100 d-flex flex-column justify-content-center align-items-center text-center p-4" style="color:var(--text-muted)">
+          <i class="bi bi-inbox fs-3 mb-2 opacity-50"></i>
+          <div class="small fw-medium">Waiting for MCP tool calls...</div>
+          <div style="font-size:0.75rem">Incoming AI requests will stream here in real time.</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Toast Container -->
+  <div class="toast-container position-fixed bottom-0 end-0 p-3">
+    <div id="appToast" class="toast toast-custom align-items-center border-0" role="status" aria-live="polite" aria-atomic="true">
+      <div class="d-flex align-items-center px-3 py-2">
+        <i id="toastIcon" class="bi bi-check-circle-fill text-success me-2"></i>
+        <div id="toastBody" class="toast-body p-0 small fw-medium text-light">Done</div>
+      </div>
+    </div>
   </div>
 
-  <div class="card" style="margin-bottom:20px">
-    <h3>Quick Copy</h3>
-    <div class="row">
-      <button onclick="copyText(state.mcp_url)">Copy MCP URL</button>
-      <button onclick="copyClientConfig('claude')">Copy Claude / Cursor JSON</button>
-      <button onclick="copyClientConfig('sse')">Copy Legacy SSE URL</button>
-      <span id="copyHint" style="color:var(--accent);font-size:12px"></span>
-    </div>
-  </div>
-
-  <div class="card" style="margin-bottom:20px">
-    <h3>Settings</h3>
-    <div class="row">
-      <label>Profile:
-        <select id="selProfile">
-          <option value="readonly">readonly</option>
-          <option value="analysis">analysis</option>
-          <option value="patch">patch</option>
-          <option value="full">full</option>
-        </select>
-      </label>
-      <label>Toolset:
-        <select id="selToolset">
-          <option value="all">all</option>
-          <option value="minimal">minimal</option>
-          <option value="reverse">reverse</option>
-          <option value="unity">unity</option>
-          <option value="unreal">unreal</option>
-        </select>
-      </label>
-      <label><input type="checkbox" id="chkShell"> allow_shell</label>
-      <button class="primary" onclick="saveConfig()">Save Settings</button>
-    </div>
-  </div>
-
-  <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-      <h3 style="margin:0">Live AI Request Log</h3>
-      <button onclick="document.getElementById('logs').innerHTML=''">Clear</button>
-    </div>
-    <div id="logs"></div>
-  </div>
-
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
   <script>
     let state = {};
-    async function loadStatus() {
-      const r = await fetch('/ui/api/status');
-      if (!r.ok) { document.getElementById('status').textContent = 'Unauthorized'; return; }
-      state = await r.json();
-      document.getElementById('ver').textContent = 'v' + state.version;
-      document.getElementById('status').innerHTML = state.running ? '<span class="ok">Running</span>' : '<span class="err">Stopped</span>';
-      document.getElementById('pid').textContent = state.attached_pid ? state.attached_pid : 'None';
-      document.getElementById('mcpUrl').textContent = state.mcp_url;
-      document.getElementById('prof').textContent = state.config.profile + (state.config.allow_shell ? ' +shell' : '');
-      document.getElementById('selProfile').value = state.config.profile;
-      document.getElementById('selToolset').value = (state.config.toolset && state.config.toolset[0]) || 'all';
-      document.getElementById('chkShell').checked = !!state.config.allow_shell;
+    let logItems = [];
+    let logFilter = 'all';
+    let formDirty = false;
+    let formInitialized = false;
+    let toastInstance = null;
+
+    function esc(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
     }
+
+    function showToast(msg, variant = 'success') {
+      const el = document.getElementById('appToast');
+      const icon = document.getElementById('toastIcon');
+      document.getElementById('toastBody').textContent = msg;
+      icon.className = variant === 'error'
+        ? 'bi bi-exclamation-triangle-fill text-danger me-2'
+        : 'bi bi-check-circle-fill text-success me-2';
+      if (window.bootstrap && bootstrap.Toast) {
+        toastInstance = toastInstance || new bootstrap.Toast(el, { delay: 2200 });
+        toastInstance.show();
+      }
+    }
+
+    function markDirty() {
+      formDirty = true;
+      document.getElementById('dirtyBadge').classList.remove('d-none');
+    }
+
+    function setSseState(mode, label) {
+      const dot = document.getElementById('sseDot');
+      const badge = document.getElementById('sseBadge');
+      dot.className = 'status-dot ' + mode;
+      badge.className = 'badge rounded-pill d-inline-flex align-items-center gap-2 px-3 py-2 fw-medium ' +
+        (mode === 'online' ? 'badge-soft-success' : mode === 'offline' ? 'badge-soft-danger' : 'badge-soft-warning');
+      document.getElementById('sseText').textContent = label;
+    }
+
+    function syncForm(cfg) {
+      if (!cfg) return;
+      document.getElementById('selProfile').value = cfg.profile;
+      document.getElementById('selToolset').value = (cfg.toolset && cfg.toolset[0]) || 'all';
+      document.getElementById('chkShell').checked = !!cfg.allow_shell;
+      formDirty = false;
+      formInitialized = true;
+      document.getElementById('dirtyBadge').classList.add('d-none');
+    }
+
+    async function loadStatus(forceFormSync = false) {
+      try {
+        const r = await fetch('/ui/api/status');
+        if (!r.ok) {
+          document.getElementById('status').innerHTML = '<span class="status-dot offline"></span><span class="text-danger">Unauthorized</span>';
+          return;
+        }
+        state = await r.json();
+        document.getElementById('ver').textContent = 'v' + state.version;
+        document.getElementById('status').innerHTML = state.running
+          ? '<span class="status-dot online"></span><span style="color:var(--accent-emerald)">Running</span>'
+          : '<span class="status-dot offline"></span><span style="color:var(--accent-rose)">Stopped</span>';
+        document.getElementById('portMeta').textContent = 'Listening on 127.0.0.1:' + state.port;
+
+        const pidEl = document.getElementById('pid');
+        const archEl = document.getElementById('archBadge');
+        if (state.attached_pid) {
+          pidEl.textContent = '#' + state.attached_pid;
+          archEl.textContent = state.is_64bit ? 'x64' : 'x86';
+          archEl.classList.remove('d-none');
+          document.getElementById('pidMeta').textContent = 'Active Cheat Engine handle';
+        } else {
+          pidEl.textContent = 'None';
+          archEl.classList.add('d-none');
+          document.getElementById('pidMeta').textContent = 'No target process attached';
+        }
+
+        const mcpEl = document.getElementById('mcpUrl');
+        mcpEl.textContent = state.mcp_url;
+        mcpEl.title = state.mcp_url;
+
+        const profText = state.config.profile + (state.config.allow_shell ? ' +shell' : '');
+        document.getElementById('prof').textContent = profText;
+        document.getElementById('toolsetMeta').textContent = 'Toolset: ' + ((state.config.toolset && state.config.toolset.join(', ')) || 'all');
+
+        document.getElementById('jsonPreview').textContent = JSON.stringify(
+          { mcpServers: { 'cheat-engine': { url: state.mcp_url } } },
+          null,
+          2
+        );
+
+        if (!formInitialized || (forceFormSync && !formDirty)) {
+          syncForm(state.config);
+        }
+      } catch {
+        document.getElementById('status').innerHTML = '<span class="status-dot offline"></span><span class="text-danger">Offline</span>';
+      }
+    }
+
     async function saveConfig() {
-      const body = {
-        profile: document.getElementById('selProfile').value,
-        toolset: [document.getElementById('selToolset').value],
-        allow_shell: document.getElementById('chkShell').checked
-      };
-      const r = await fetch('/ui/api/config', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      if (r.ok) { await loadStatus(); flash('Saved'); }
+      const btn = document.getElementById('btnSave');
+      btn.disabled = true;
+      try {
+        const body = {
+          profile: document.getElementById('selProfile').value,
+          toolset: [document.getElementById('selToolset').value],
+          allow_shell: document.getElementById('chkShell').checked
+        };
+        const r = await fetch('/ui/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        if (r.ok) {
+          formDirty = false;
+          await loadStatus(true);
+          showToast('Settings saved and broadcast to MCP clients');
+        } else {
+          showToast('Failed to save settings', 'error');
+        }
+      } finally {
+        btn.disabled = false;
+      }
     }
+
+    function setLogFilter(filter, btn) {
+      logFilter = filter;
+      document.querySelectorAll('.filter-pills .btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      renderLogs();
+    }
+
+    function clearLogs() {
+      logItems = [];
+      renderLogs();
+    }
+
     function appendLog(ev) {
+      logItems.unshift(ev);
+      if (logItems.length > 500) logItems.length = 500;
+      renderLogs();
+    }
+
+    function renderLogs() {
       const el = document.getElementById('logs');
-      const row = document.createElement('div');
-      row.className = 'log-line';
-      const cls = ev.ok ? 'ok' : 'err';
-      row.innerHTML = `<span class="${cls}">${ev.ok ? 'OK' : 'ERR'}</span>`
-        + `<span class="log-tool">${ev.tool}</span>`
-        + `<span class="log-ms">${ev.duration_ms}ms</span>`
-        + `<span>${ev.error_code ? ev.error_code + ': ' + (ev.message || '') : ''}</span>`;
-      el.prepend(row);
+      const query = (document.getElementById('logSearch').value || '').trim().toLowerCase();
+      const filtered = logItems.filter(ev => {
+        if (logFilter === 'ok' && !ev.ok) return false;
+        if (logFilter === 'err' && ev.ok) return false;
+        if (query && !(ev.tool || '').toLowerCase().includes(query)) return false;
+        return true;
+      });
+
+      document.getElementById('logCount').textContent = logItems.length + (logItems.length === 1 ? ' event' : ' events');
+
+      if (!filtered.length) {
+        el.innerHTML = `<div class="h-100 d-flex flex-column justify-content-center align-items-center text-center p-4" style="color:var(--text-muted)">
+          <i class="bi bi-inbox fs-3 mb-2 opacity-50"></i>
+          <div class="small fw-medium">${logItems.length ? 'No matching log entries' : 'Waiting for MCP tool calls...'}</div>
+          <div style="font-size:0.75rem">${logItems.length ? 'Try adjusting the search or status filter.' : 'Incoming AI requests will stream here in real time.'}</div>
+        </div>`;
+        return;
+      }
+
+      el.innerHTML = filtered.map(ev => {
+        const badge = ev.ok
+          ? '<span class="badge badge-soft-success rounded-pill">OK</span>'
+          : '<span class="badge badge-soft-danger rounded-pill">ERR</span>';
+        const detail = ev.error_code
+          ? `${esc(ev.error_code)}${ev.message ? ': ' + esc(ev.message) : ''}`
+          : '<span style="color:var(--text-muted)">Completed</span>';
+        return `<div class="log-row">
+          <div>${badge}</div>
+          <div class="log-tool" title="${esc(ev.tool)}">${esc(ev.tool)}</div>
+          <div class="log-ms">${Number(ev.duration_ms || 0)}ms</div>
+          <div class="log-msg" title="${esc(ev.message || ev.error_code || '')}">${detail}</div>
+        </div>`;
+      }).join('');
     }
-    function flash(msg) {
-      const h = document.getElementById('copyHint');
-      h.textContent = msg;
-      setTimeout(() => h.textContent = '', 1800);
+
+    async function copyText(text, label = 'Copied to clipboard') {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(label);
+      } catch {
+        showToast('Clipboard write failed', 'error');
+      }
     }
-    function copyText(t) { navigator.clipboard.writeText(t || ''); flash('Copied!'); }
+
     function copyClientConfig(kind) {
-      if (kind === 'sse') return copyText(state.sse_url);
-      copyText(JSON.stringify({ mcpServers: { "cheat-engine": { url: state.mcp_url } } }, null, 2));
+      if (kind === 'sse') return copyText(state.sse_url, 'Legacy SSE URL copied');
+      const json = JSON.stringify({ mcpServers: { 'cheat-engine': { url: state.mcp_url } } }, null, 2);
+      copyText(json, 'Claude / Cursor JSON copied');
     }
+
     async function init() {
-      await loadStatus();
-      const lr = await fetch('/ui/api/logs');
-      if (lr.ok) (await lr.json()).forEach(appendLog);
+      await loadStatus(true);
+      try {
+        const lr = await fetch('/ui/api/logs');
+        if (lr.ok) {
+          const initial = await lr.json();
+          initial.forEach(ev => logItems.unshift(ev));
+          renderLogs();
+        }
+      } catch {}
+
       const es = new EventSource('/ui/events');
+      es.onopen = () => setSseState('online', 'Live Stream');
+      es.onerror = () => setSseState('offline', 'Reconnecting');
       es.onmessage = (m) => {
         try {
           const d = JSON.parse(m.data);
           if (d.type === 'tool_call') appendLog(d);
-          else if (d.type === 'config_updated') loadStatus();
+          else if (d.type === 'config_updated') loadStatus(true);
         } catch {}
       };
-      setInterval(loadStatus, 3000);
+      setInterval(() => loadStatus(false), 3000);
     }
+
     init();
   </script>
 </body>
